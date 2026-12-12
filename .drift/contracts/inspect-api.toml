@@ -1,0 +1,120 @@
+drift = "0.3"
+id = "inspect-api"
+intent = "Verify inspect.api: single-AST ApiSurface extraction and deterministic surface_digest, reflexive ApiDiff, source-breaking vs ABI-breaking differentiation (struct field and enum variant reordering), versioned ApiRule enforcement, and fail-closed zero/unset inputs."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.api"
+writes = ["api_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["api/*.v"]
+
+[cases.extract-surface-captures-public-symbols-only]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_extract_public_only"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+
+[cases.diff-identical-surface-reflexive]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_reflexive"
+then.ok = true
+then.error_code = ""
+then.status = "identical"
+then.int_output = 0
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.diff-removed-function-is-source-breaking]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_removed_fn"
+then.ok = true
+then.error_code = ""
+then.status = "source_breaking"
+then.text_output = "demo.add"
+then.bool_output = false
+then.bool_secondary = false
+
+[cases.diff-reordered-struct-fields-is-abi-breaking]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_reordered_fields_abi"
+then.ok = true
+then.error_code = ""
+then.status = "abi_breaking"
+then.text_output = "demo.Packet"
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.diff-source-only-leaves-abi-unchecked]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_source_only"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.diff-added-function-is-compatible-addition]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_added_fn"
+then.ok = true
+then.error_code = ""
+then.status = "compatible_addition"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.api-rule-detects-missing-unset-enum]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_check_enum_unset_rule"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "enum-unset"
+
+[cases.api-rule-detects-missing-pub-doc]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_check_missing_doc_rule"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "pub-doc"
+
+[cases.api-rule-forbids-vlib-shadow-name]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_check_vlib_shadow_rule"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "vlib-shadow"
+
+[cases.diff-unset-strictness-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "api_diff_unset_policy"
+then.ok = false
+then.error_code = "90201"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:456c72d8a52f"
+assurance_ref = "dr2a:414830b8fd10"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

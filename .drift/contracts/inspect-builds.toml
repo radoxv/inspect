@@ -1,0 +1,108 @@
+drift = "0.3"
+id = "inspect-builds"
+intent = "Verify inspect.builds: fail-closed pinned BuildSpec and DepLock validation, dependency DAG cycle detection, toolchain/flag-sensitive canonical cache keys, CRC32C-framed BuildCache encoding and corruption rejection, and error-atomic cache policies."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.builds"
+writes = ["builds_state", "builds_out"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["builds/*.v"]
+
+[cases.plan-build-validates-dag-and-computes-canonical-key]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_plan_acyclic_canonical"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.text_output = "leaf->root"
+then.bool_output = true
+
+[cases.plan-build-flag-and-cc-change-alters-cache-key]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_plan_flag_sensitivity"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.plan-build-invalid-toolchain-maps-local-error]
+at = ["unit"]
+writes = []
+when.operation = "builds_plan_bad_toolchain"
+then.ok = false
+then.error_code = "90601"
+then.category = "invalid_input"
+
+[cases.plan-build-unpinned-dependency-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "builds_plan_unpinned_dep"
+then.ok = false
+then.error_code = "90603"
+then.category = "invalid_input"
+
+[cases.plan-build-cyclic-dependencies-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "builds_plan_cyclic_dep"
+then.ok = false
+then.error_code = "90604"
+then.category = "conflict"
+
+[cases.cache-populated-freeze-serves-hit-and-rejects-overwrite-atomically]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_cache_freeze_hit_and_deny"
+then.ok = false
+then.error_code = "90607"
+then.category = "conflict"
+then.int_output = 1
+then.int_secondary = 1
+then.bool_output = true
+
+[cases.cache-crc32c-frame-roundtrip-exact]
+at = ["unit"]
+writes = ["builds_out"]
+when.operation = "builds_cache_frame_roundtrip"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+
+[cases.cache-crc32c-frame-corrupt-rejected-without-writes]
+at = ["unit"]
+writes = []
+when.operation = "builds_cache_frame_corrupt"
+then.ok = false
+then.error_code = "90608"
+then.category = "corrupt"
+
+[cases.cache-encode-undersized-buffer-atomic]
+at = ["unit"]
+writes = []
+when.operation = "builds_cache_encode_too_small"
+then.ok = false
+then.error_code = "90609"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.plan-unset-mode-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "builds_plan_unset_mode"
+then.ok = false
+then.error_code = "90601"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:3bdc0b939702"
+assurance_ref = "dr2a:af157574ec15"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

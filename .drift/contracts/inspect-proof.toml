@@ -1,0 +1,124 @@
+drift = "0.3"
+id = "inspect-proof"
+intent = "Verify inspect.proof: commit- and model-digest-bound proof obligations with explicit assumptions, deterministic SMT-LIB2 / Lean 4 / SPARK Ada export, fail-closed ProofReport enforcing unknown/timeout/unsupported != verified, undischarged assumption rejection, and non-DRIFT-gate semantics."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.proof"
+writes = ["proof_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["proof/*.v"]
+
+[cases.all-obligations-proved-and-assumptions-discharged-verified]
+at = ["unit"]
+writes = ["proof_state"]
+when.operation = "proof_eval_all_proved"
+then.ok = true
+then.error_code = ""
+then.status = "proved"
+then.text_output = "proof_ev"
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.stale-spec-digest-observation-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "proof_eval_stale_spec_digest"
+then.ok = false
+then.error_code = "91007"
+then.category = "conflict"
+
+[cases.unknown-verdict-is-never-verified]
+at = ["unit"]
+writes = ["proof_state"]
+when.operation = "proof_eval_unknown_not_verified"
+then.ok = true
+then.error_code = ""
+then.status = "unknown"
+then.text_output = "audit_ev"
+then.bool_output = false
+then.int_output = 1
+
+[cases.timeout-and-unsupported-are-never-verified]
+at = ["unit"]
+writes = ["proof_state"]
+when.operation = "proof_eval_timeout_unsupported"
+then.ok = true
+then.error_code = ""
+then.status = "timeout"
+then.text_output = "audit_ev"
+then.bool_output = false
+then.int_output = 1
+then.int_secondary = 1
+
+[cases.undischarged-assumption-and-audit-waiver-never-verified]
+at = ["unit"]
+writes = ["proof_state"]
+when.operation = "proof_eval_undischarged_assumption"
+then.ok = true
+then.error_code = ""
+then.text_output = "audit_ev"
+then.bool_output = false
+then.int_output = 1
+
+[cases.refuted-obligation-dominates-report]
+at = ["unit"]
+writes = ["proof_state"]
+when.operation = "proof_eval_refuted_dominates"
+then.ok = true
+then.error_code = ""
+then.status = "refuted"
+then.bool_output = false
+
+[cases.export-smtlib2-lean4-and-spark-deterministic]
+at = ["unit"]
+writes = ["proof_state"]
+when.operation = "proof_export_all_formats"
+then.ok = true
+then.error_code = ""
+then.text_output = "(check-sat)"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.export-format-mismatch-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "proof_export_format_mismatch"
+then.ok = false
+then.error_code = "91008"
+then.category = "invalid_input"
+
+[cases.duplicate-obligation-id-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "proof_duplicate_obligation"
+then.ok = false
+then.error_code = "91003"
+then.category = "conflict"
+
+[cases.unknown-obligation-observation-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "proof_eval_unknown_obligation_id"
+then.ok = false
+then.error_code = "91004"
+then.category = "not_found"
+
+[cases.unset-policy-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "proof_eval_unset_policy"
+then.ok = false
+then.error_code = "91001"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:d37b5ea1f748"
+assurance_ref = "dr2a:c6f6f3a67791"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

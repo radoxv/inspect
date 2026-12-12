@@ -1,0 +1,107 @@
+drift = "0.3"
+id = "inspect-profile"
+intent = "Verify inspect.profile: representative workload PGO/LTO ProfileData bound to bench.Environment, kernels.cpu-backed ISA specialization with mandatory scalar fallback, rejection of non-portable host flags, compiler vectorization remark parsing with missing != 0 ratio, and .text I-cache CodeSizeReport."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.profile"
+writes = ["profile_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["profile/*.v"]
+
+[cases.collect-profile-accepts-representative-workload-bound-to-plan]
+at = ["unit"]
+writes = ["profile_state"]
+when.operation = "profile_collect_representative"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.collect-profile-rejects-non-representative-workload]
+at = ["unit"]
+writes = []
+when.operation = "profile_collect_non_representative"
+then.ok = false
+then.error_code = "90703"
+then.category = "invalid_input"
+
+[cases.collect-profile-rejects-mismatched-summary-sample-count]
+at = ["unit"]
+writes = []
+when.operation = "profile_collect_count_mismatch"
+then.ok = false
+then.error_code = "90701"
+then.category = "invalid_input"
+
+[cases.select-target-uses-scalar-fallback-on-baseline-cpu]
+at = ["unit"]
+writes = ["profile_state"]
+when.operation = "profile_select_scalar_fallback"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "scalar_baseline"
+
+[cases.select-target-picks-specialized-isa-when-supported]
+at = ["unit"]
+writes = ["profile_state"]
+when.operation = "profile_select_avx2_supported"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.text_output = "avx2_fast"
+
+[cases.select-target-rejects-non-portable-march-native]
+at = ["unit"]
+writes = []
+when.operation = "profile_select_march_native_rejected"
+then.ok = false
+then.error_code = "90704"
+then.category = "invalid_input"
+
+[cases.select-target-rejects-isa-flag-on-scalar-candidate]
+at = ["unit"]
+writes = []
+when.operation = "profile_select_scalar_with_avx2_flag"
+then.ok = false
+then.error_code = "90704"
+then.category = "invalid_input"
+
+[cases.select-target-requires-scalar-fallback-candidate]
+at = ["unit"]
+writes = []
+when.operation = "profile_select_missing_fallback"
+then.ok = false
+then.error_code = "90705"
+then.category = "invalid_input"
+
+[cases.vector-remarks-empty-yields-missing-ratio]
+at = ["unit"]
+writes = ["profile_state"]
+when.operation = "profile_vector_remarks_empty"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.bool_output = false
+
+[cases.code-size-flags-icache-budget-overrun-and-large-precision]
+at = ["unit"]
+writes = ["profile_state"]
+when.operation = "profile_code_size_budget_overrun"
+then.ok = true
+then.error_code = ""
+then.int_output = 40960
+then.bool_output = true
+then.bool_secondary = true
+
+[approval]
+behavior_ref = "dr2b:73d13db9c967"
+assurance_ref = "dr2a:692eb9ad5590"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

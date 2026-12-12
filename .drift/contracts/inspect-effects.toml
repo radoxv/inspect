@@ -1,0 +1,100 @@
+drift = "0.3"
+id = "inspect-effects"
+intent = "Verify inspect.effects: validated EffectSet bitmask lattice, conservative capability and unsafe/FFI detection, monotone transitive call-graph propagation, explicit UnknownEdge tagging for dynamic/indirect/FFI calls, policy violations, and is_sound_effect_system() == false."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.effects"
+writes = ["effects_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["effects/*.v"]
+
+[cases.effect-set-union-preserves-flags]
+at = ["unit"]
+writes = []
+when.operation = "effects_set_union"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.effect-set-invalid-mask-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "effects_set_invalid_bits"
+then.ok = false
+then.error_code = "90301"
+then.category = "invalid_input"
+
+[cases.transitive-propagation-inherits-callee-unsafe-effect]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_audit_transitive_unsafe"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.dynamic-or-ffi-call-records-unknown-edge]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_audit_unknown_edge"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.forbid-effects-policy-triggers-diagnostic]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_audit_forbid_unsafe"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "caller"
+
+[cases.pure-function-observed-pure-still-disclaims-soundness]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_audit_pure_fn"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.mismatched-callgraph-project-digest-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "effects_audit_project_mismatch"
+then.ok = false
+then.error_code = "90305"
+then.category = "conflict"
+
+[cases.unset-effect-mode-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "effects_audit_unset_mode"
+then.ok = false
+then.error_code = "90301"
+then.category = "invalid_input"
+
+[cases.uninitialized-project-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "effects_audit_uninitialized"
+then.ok = false
+then.error_code = "90302"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:c6d7f98558fe"
+assurance_ref = "dr2a:ce987d6a3dd3"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

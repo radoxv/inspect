@@ -1,0 +1,124 @@
+drift = "0.3"
+id = "inspect-spec"
+intent = "Verify inspect.spec: bounded BFS/DFS state-space exploration over state.Revision-anchored models, distinct safety invariant vs liveness lasso checks, replayable counterexamples, bound-hit unknown_bound_reached verdict, non-universal-proof invariant, and deterministic TLA+/Alloy export."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.spec"
+writes = ["spec_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["spec/*.v"]
+
+[cases.safe-bounded-model-passes-bounded-and-disclaims-universal-proof]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_check_safe_bounded"
+then.ok = true
+then.error_code = ""
+then.status = "passed_bounded"
+then.bool_output = false
+then.int_output = 3
+
+[cases.safety-violation-yields-replayable-bfs-counterexample]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_check_safety_violation"
+then.ok = true
+then.error_code = ""
+then.status = "violated"
+then.bool_output = true
+then.int_output = 2
+then.text_output = "step1->step2"
+
+[cases.dfs-explores-and-finds-violation]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_check_dfs_violation"
+then.ok = true
+then.error_code = ""
+then.status = "violated"
+then.bool_output = true
+
+[cases.monotone-revision-regression-flagged-as-violation]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_check_revision_regression"
+then.ok = true
+then.error_code = ""
+then.status = "violated"
+then.text_output = "revision_monotonicity"
+
+[cases.liveness-violation-detects-non-accepting-lasso]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_check_liveness_lasso"
+then.ok = true
+then.error_code = ""
+then.status = "violated"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.depth-bound-hit-yields-unknown-bound-reached]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_check_depth_bound_hit"
+when.int_limit = 1
+then.ok = true
+then.error_code = ""
+then.status = "unknown_bound_reached"
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.replay-against-different-model-digest-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "spec_replay_wrong_model"
+then.ok = false
+then.error_code = "90905"
+then.category = "conflict"
+
+[cases.export-tla-plus-deterministic-with-formula]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_export_tla"
+then.ok = true
+then.error_code = ""
+then.text_output = "MODULE "
+then.bool_output = true
+
+[cases.export-alloy-deterministic-with-scope]
+at = ["unit"]
+writes = ["spec_state"]
+when.operation = "spec_export_alloy"
+when.int_limit = 4
+then.ok = true
+then.error_code = ""
+then.text_output = "for 4"
+then.bool_output = true
+
+[cases.invalid-transition-target-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "spec_model_bad_edge"
+then.ok = false
+then.error_code = "90903"
+then.category = "invalid_input"
+
+[cases.unset-search-order-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "spec_check_unset_order"
+then.ok = false
+then.error_code = "90901"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:b857ece805e3"
+assurance_ref = "dr2a:7e6ceba30fc0"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

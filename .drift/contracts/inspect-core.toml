@@ -1,0 +1,125 @@
+drift = "0.3"
+id = "inspect-core"
+intent = "Verify root module inspect: FIPS 180-4 SHA-256 Digest vectors (empty, abc, 56-byte multi-block) and hex round-trip, fail-closed hex40 ToolchainPin and SourceLimits, bounded V parsing with valid 1-based spans and BodyFacts, conservative CallGraph, and policy-driven scan."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect"
+writes = ["core_state", "core_out"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["*.v"]
+
+[cases.sha256-nist-empty-and-abc-vectors]
+at = ["unit"]
+writes = ["core_out"]
+when.operation = "core_sha256_abc"
+when.text_arg = "abc"
+then.ok = true
+then.error_code = ""
+then.hex_output = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+then.text_output = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+then.bool_output = true
+
+[cases.sha256-nist-56-byte-two-block-boundary]
+at = ["unit"]
+writes = ["core_out"]
+when.operation = "core_sha256_56_bytes"
+when.text_arg = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+then.ok = true
+then.error_code = ""
+then.hex_output = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+
+[cases.digest-invalid-hex-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_digest_invalid_hex"
+when.text_arg = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+then.ok = false
+then.error_code = "90007"
+then.category = "invalid_input"
+
+[cases.digest-format-undersized-buffer-atomic]
+at = ["unit"]
+writes = []
+when.operation = "core_digest_format_too_small"
+when.int_limit = 63
+then.ok = false
+then.error_code = "90008"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.parse-project-extracts-decls-imports-body-facts-and-valid-spans]
+at = ["unit"]
+writes = ["core_state"]
+when.operation = "core_parse_sample_project"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 1
+then.text_output = "demo.add"
+then.bool_output = true
+
+[cases.parse-non-hex-toolchain-commit-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_non_hex_commit"
+when.text_arg = "gggggggggggggggggggggggggggggggggggggggg"
+then.ok = false
+then.error_code = "90001"
+then.category = "invalid_input"
+
+[cases.parse-duplicate-source-path-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_duplicate_path"
+then.ok = false
+then.error_code = "90003"
+then.category = "invalid_input"
+
+[cases.parse-limit-exceeded-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_max_files_exceeded"
+when.int_limit = 1
+then.ok = false
+then.error_code = "90004"
+then.category = "limit_exceeded"
+
+[cases.parse-unterminated-block-comment-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_unterminated_comment"
+then.ok = false
+then.error_code = "90005"
+then.category = "invalid_input"
+
+[cases.callgraph-marks-dynamic-and-ffi-conservative]
+at = ["unit"]
+writes = ["core_state"]
+when.operation = "core_callgraph_dynamic_ffi"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+
+[cases.scan-detects-unsafe-and-disclaims-complete-safety]
+at = ["unit"]
+writes = ["core_state"]
+when.operation = "core_scan_unsafe_rule"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "unsafe-audit"
+then.bool_output = false
+then.bool_secondary = false
+
+[approval]
+behavior_ref = "dr2b:7d1a588a3103"
+assurance_ref = "dr2a:a8a0c3e19277"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

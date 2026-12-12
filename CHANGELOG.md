@@ -1,0 +1,69 @@
+# Changelog
+
+All notable changes to `radoxv/inspect` are documented in this file.
+
+## [Unreleased]
+
+- No unreleased changes since `0.1.0`.
+
+## 0.1.0
+
+- Root module `inspect` (`90000..90099`): zero-FFI FIPS 180-4 SHA-256 `Digest`,
+  40-hex `ToolchainPin` (including C backend), single-pass bounded V lexer/AST
+  and located `BodyFact` IR with canonical path-sorted declaration IDs
+  (`Project`, `SourceFile`, `Decl`, `UnsafeSite`, `CallEdge`), conservative
+  `CallGraph` bound to `project_digest()`, `EdgeList`, and policy-driven
+  `scan` (`Finding`, `RuleSpec`, `ScanReport`).
+- Submodule `inspect.architecture` (`90100..90199`): `DependencyGraph` with
+  canonical nested-module resolution and self-import retention, Kahn
+  topological sort (`ModuleList`), Tarjan SCC elementary cycle extraction,
+  direct/transitive `ArchitectureRule` enforcement, and fail-closed
+  `UnsafeAuditReport` (`claims_complete_safety() == false`).
+- Submodule `inspect.api` (`90200..90299`): single-AST `ApiSurface` extraction
+  with receiver-qualified lookup and `CostContract` parsing, versioned
+  `ApiRule` checks, and orthogonal source/ABI `ApiDiff` (`memory.layout`,
+  field visibility narrowing, enum discriminant shifts, `.source_only` vs
+  `.source_and_abi`).
+- Submodule `inspect.effects` (`90300..90399`): validated `EffectSet` bitmask
+  lattice, capability import tracking, explicit `UnknownEdge` propagation for
+  dynamic dispatch / indirect calls / C FFI / untyped receivers, project-digest
+  pairing guard, and monotone fixed-point auditing (`is_sound_effect_system() == false`).
+- Submodule `inspect.lifetimes` (`90400..90499`): static `-gc none` and
+  view/lease audit over shared `BodyFact` IR (`OwnershipRule`, `EscapeSite`,
+  `CopySite`, `ReleasePath`, `UnknownSite`) with explicit non-borrow-checker
+  disclosure (`is_borrow_checker() == false`, `has_false_negatives() == true`).
+- Submodule `inspect.generate` (`90500..90599`): provenance-stamped
+  deterministic C11 (`_Static_assert` / `_Alignof`) and V FFI bindings via
+  `memory.layout`, boundary/negative test skeletons (`claims_complete_coverage == false`),
+  Markdown API docs, and AST-derived `codec.schema.Schema`.
+- Submodule `inspect.builds` (`90600..90699`): pinned `BuildSpec`, acyclic
+  dependency-DAG `BuildPlan` with toolchain/C-compiler/flag-sensitive canonical
+  cache keys, and error-atomic CRC32C-framed `BuildCache` (`codec`, `freeze()`,
+  `lookup`, `record_artifact`, non-reproducible digest conflict detection).
+- Submodule `inspect.profile` (`90700..90799`): `BuildPlan`-bound PGO/LTO
+  `ProfileData` (`bench`, `bench.analysis`), ISA `BuildTarget` specialization
+  with mandatory scalar baseline fallback (`kernels.cpu`) and strict baseline
+  flag allowlisting, compiler vectorization remark parsing (`missing != 0`),
+  and `2^53`-safe `.text` I-cache `CodeSizeReport`.
+- Submodule `inspect.artifacts` (`90800..90899`): paired `Manifest`
+  (`base.clock`) separating timestamp-independent `reproducibility_digest()`
+  from `manifest_digest()`, strict `codec.json`-validated SPDX 2.3 and
+  CycloneDX 1.5 SBOM export, and subject-bound SLSA v1.0-shaped `Provenance`
+  with fail-closed tri-state `TrustPolicy` (`is_drift_release_gate() == false`).
+- Submodule `inspect.spec` (`90900..90999`): explicit bounded BFS/DFS
+  state-space model checker with declared `initial_state_ids`, `state.Revision`
+  monotonicity enforcement, frozen per-state truth tables (zero retained
+  callbacks), safety vs liveness lasso counterexamples with digest-checked
+  replay, and faithful TLA+ (`[]<>` + `WF`) and Alloy export
+  (`is_universal_proof() == false`).
+- Submodule `inspect.proof` (`91000..91099`): commit- and model-digest-bound
+  `ProofSpec` with explicit `expr_format` and assumptions, per-obligation
+  SMT-LIB2 `(push)/(assert (not ...))/(check-sat)/(pop)`, Lean 4, and SPARK Ada
+  export, and `spec_digest`-bound fail-closed `ProofReport` enforcing
+  `unknown`/`timeout`/`unsupported`/audit waivers != `verified`
+  (`is_drift_release_gate() == false`).
+- Verified locally with `make check`: `check-imports`, `check-docs`,
+  `ext-probe` (GC + `-gc none` ASan/LSan/UBSan), `fmt`, `vet`, 22 native
+  unit/law suites + example, `lsan` (0 leaks), `vlint` schema v2 (0
+  diagnostics), `bridge-provenance`, and 11 owner-approved DRIFT 0.3 contracts /
+  108 cases (`gate green`, 0 survived mutants).

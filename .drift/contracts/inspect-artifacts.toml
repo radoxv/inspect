@@ -1,0 +1,108 @@
+drift = "0.3"
+id = "inspect-artifacts"
+intent = "Verify inspect.artifacts: content-addressed ArtifactRef and Manifest reproducibility verification independent of signatures, deterministic strict codec.json-validated SPDX 2.3 and CycloneDX 1.5 SBOM export, SLSA Provenance TrustPolicy evaluation, and non-DRIFT-gate disclosure."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.artifacts"
+writes = ["artifacts_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["artifacts/*.v"]
+
+[cases.manifest-reproducibility-matches-across-different-timestamps]
+at = ["unit"]
+writes = ["artifacts_state"]
+when.operation = "artifacts_manifest_repro_match"
+then.ok = true
+then.error_code = ""
+then.status = "reproduced_match"
+then.bool_output = true
+
+[cases.manifest-reproducibility-detects-digest-drift]
+at = ["unit"]
+writes = ["artifacts_state"]
+when.operation = "artifacts_manifest_repro_mismatch"
+then.ok = true
+then.error_code = ""
+then.status = "reproduced_mismatch"
+
+[cases.manifest-rejects-swapped-artifact-plan-mismatch]
+at = ["unit"]
+writes = []
+when.operation = "artifacts_manifest_plan_mismatch"
+then.ok = false
+then.error_code = "90806"
+then.category = "conflict"
+
+[cases.export-spdx-json-valid-with-schema-fields]
+at = ["unit"]
+writes = ["artifacts_state"]
+when.operation = "artifacts_sbom_spdx_valid"
+then.ok = true
+then.error_code = ""
+then.text_output = "SPDX-2.3"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.export-cyclonedx-json-valid-with-schema-fields]
+at = ["unit"]
+writes = ["artifacts_state"]
+when.operation = "artifacts_sbom_cyclonedx_valid"
+then.ok = true
+then.error_code = ""
+then.text_output = "CycloneDX"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.provenance-rejects-mismatched-receipt-subject-digest]
+at = ["unit"]
+writes = []
+when.operation = "artifacts_provenance_receipt_mismatch"
+then.ok = false
+then.error_code = "90807"
+then.category = "conflict"
+
+[cases.provenance-separates-reproducibility-from-signature]
+at = ["unit"]
+writes = ["artifacts_state"]
+when.operation = "artifacts_provenance_signed_but_unreproducible"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.bool_secondary = false
+
+[cases.provenance-passes-when-policy-satisfied-and-disclaims-drift-gate]
+at = ["unit"]
+writes = ["artifacts_state"]
+when.operation = "artifacts_provenance_valid_policy"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.trust-policy-zero-value-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "artifacts_trust_policy_zero"
+then.ok = false
+then.error_code = "90801"
+then.category = "invalid_input"
+
+[cases.provenance-uninitialized-manifest-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "artifacts_provenance_uninitialized"
+then.ok = false
+then.error_code = "90802"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:ce6c13e65553"
+assurance_ref = "dr2a:9adad1552150"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

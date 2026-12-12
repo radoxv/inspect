@@ -1,0 +1,103 @@
+drift = "0.3"
+id = "inspect-lifetimes"
+intent = "Verify inspect.lifetimes: static -gc none and view/lease audit for missing destroy() on owning structs, borrowed view escape risks, shallow copies of owned types, pointer-in-Result hazards, explicit UnknownSite recording on callbacks/FFI, and non-borrow-checker epistemic flags."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.lifetimes"
+writes = ["lifetimes_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["lifetimes/*.v"]
+
+[cases.owning-struct-missing-destroy-flagged]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_missing_destroy"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "OwnedBuf"
+
+[cases.owning-struct-with-destroy-passes-rule]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_with_destroy"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 0
+
+[cases.borrowed-view-returned-flags-escape-site]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_view_escape"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "BufView"
+then.bool_output = false
+
+[cases.missing-release-on-error-branch-flagged]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_error_release_gap"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = false
+
+[cases.pointer-result-return-flagged]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_ptr_result"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = false
+
+[cases.callback-and-ffi-record-unknown-sites]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_callback_unknown"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.epistemic-flags-disclaim-borrow-checker]
+at = ["unit"]
+writes = ["lifetimes_state"]
+when.operation = "lifetimes_audit_epistemic_flags"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.unset-ownership-model-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "lifetimes_audit_unset_model"
+then.ok = false
+then.error_code = "90401"
+then.category = "invalid_input"
+
+[cases.uninitialized-project-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "lifetimes_audit_uninitialized"
+then.ok = false
+then.error_code = "90402"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:3c56c66d4fdf"
+assurance_ref = "dr2a:f8e07b9679ba"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

@@ -1,0 +1,98 @@
+drift = "0.3"
+id = "inspect-generate"
+intent = "Verify inspect.generate: deterministic provenance-stamped C header and V FFI bindings derived via memory.layout, boundary test skeleton generation with claims_complete_coverage == false, deterministic Markdown API doc generation, AST-to-codec.schema extraction, and fail-closed unsupported types."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.generate"
+writes = ["generate_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["generate/*.v"]
+
+[cases.generate-c-bindings-deterministic-with-layout-asserts]
+at = ["unit"]
+writes = ["generate_state"]
+when.operation = "gen_c_bindings"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "_Static_assert"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.generate-v-ffi-bindings-reproducible]
+at = ["unit"]
+writes = ["generate_state"]
+when.operation = "gen_v_ffi_bindings"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "struct C."
+then.bool_output = true
+
+[cases.generate-tests-disclaims-complete-coverage]
+at = ["unit"]
+writes = ["generate_state"]
+when.operation = "gen_tests"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "fn test_"
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.generate-docs-emits-provenance-markdown]
+at = ["unit"]
+writes = ["generate_state"]
+when.operation = "gen_docs"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "# demo"
+then.bool_output = true
+
+[cases.generate-schema-from-struct-ast]
+at = ["unit"]
+writes = ["generate_state"]
+when.operation = "gen_schema_struct"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.text_output = "Reading"
+then.bool_output = true
+
+[cases.generate-schema-rejects-unsupported-field-type]
+at = ["unit"]
+writes = []
+when.operation = "gen_schema_unsupported_type"
+then.ok = false
+then.error_code = "90504"
+then.category = "unsupported"
+
+[cases.generate-schema-missing-struct-not-found]
+at = ["unit"]
+writes = []
+when.operation = "gen_schema_missing"
+when.text_arg = "MissingStruct"
+then.ok = false
+then.error_code = "90505"
+then.category = "not_found"
+
+[cases.generate-unset-target-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "gen_unset_target"
+then.ok = false
+then.error_code = "90501"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:cddda17fcf85"
+assurance_ref = "dr2a:465b1cf26b45"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

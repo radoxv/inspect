@@ -1,0 +1,105 @@
+drift = "0.3"
+id = "inspect-architecture"
+intent = "Verify inspect.architecture: DependencyGraph construction from Project or edges, Kahn topological ordering on acyclic DAGs, Tarjan SCC cycle reporting on cyclic graphs, direct and transitive ArchitectureRule enforcement, and confined UnsafeAudit with explicit non-safety-proof semantics."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.architecture"
+writes = ["arch_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["architecture/*.v"]
+
+[cases.acyclic-dag-topological-order]
+at = ["unit"]
+writes = ["arch_state"]
+when.operation = "arch_topo_acyclic"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 3
+then.text_output = "app->mid->leaf"
+
+[cases.cyclic-graph-reports-cycle-and-rejects-topo]
+at = ["unit"]
+writes = []
+when.operation = "arch_topo_cyclic"
+then.ok = false
+then.error_code = "90104"
+then.category = "conflict"
+then.bool_output = false
+then.int_output = 1
+then.text_output = "a->b->a"
+
+[cases.deny-direct-rule-flags-forbidden-edge]
+at = ["unit"]
+writes = ["arch_state"]
+when.operation = "arch_rule_deny_direct"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "no-core-to-ui"
+
+[cases.deny-transitive-rule-catches-indirect-path]
+at = ["unit"]
+writes = ["arch_state"]
+when.operation = "arch_rule_deny_transitive"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 1
+then.text_output = "no-trans-leaf"
+
+[cases.unset-rule-action-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "arch_rule_unset_action"
+then.ok = false
+then.error_code = "90101"
+then.category = "invalid_input"
+
+[cases.unknown-module-transitive-deps-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "arch_transitive_unknown_module"
+when.text_arg = "nonexistent"
+then.ok = false
+then.error_code = "90105"
+then.category = "not_found"
+
+[cases.unsafe-audit-flags-unconfined-module-and-disclaims-safety]
+at = ["unit"]
+writes = ["arch_state"]
+when.operation = "arch_unsafe_audit_unconfined"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = false
+then.bool_secondary = false
+
+[cases.unsafe-audit-empty-allowlist-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "arch_unsafe_empty_allowlist"
+then.ok = false
+then.error_code = "90101"
+then.category = "invalid_input"
+
+[cases.uninitialized-graph-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "arch_graph_uninitialized"
+then.ok = false
+then.error_code = "90102"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:737f35f2278b"
+assurance_ref = "dr2a:97b8f5c0d182"
+by = "Lukasz Radkiewicz"
+at = 2026-12-11T19:55:51Z

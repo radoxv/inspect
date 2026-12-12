@@ -1,0 +1,352 @@
+module main
+
+import base.errors
+import drift_v
+import inspect
+import inspect.effects
+import x.json2
+
+fn drift_pin() inspect.ToolchainPin {
+	return inspect.ToolchainPin{
+		v_version:   '0.5.3'
+		v_commit:    'c53fad0000000000000000000000000000000001'
+		c_compiler:  'gcc'
+		target_os:   'linux'
+		target_arch: 'x86_64'
+	}
+}
+
+fn drift_limits() inspect.SourceLimits {
+	return inspect.SourceLimits{
+		max_files:      32
+		max_file_bytes: 1048576
+		max_tokens:     10000
+		max_decls:      500
+		max_calls:      1000
+		max_imports:    200
+		max_body_facts: 1000
+		max_findings:   500
+	}
+}
+
+fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
+	op := ctx.when_str(case_id, 'operation')!
+	mut ok := true
+	mut err_code := ''
+	mut category := ''
+	mut status := ''
+	mut int_out := i64(0)
+	mut int_sec := i64(0)
+	mut bool_out := false
+	mut bool_sec := false
+	mut text_out := ''
+	mut hex_out := ''
+	mut observed_writes := []string{}
+
+	match op {
+		'effects_set_union' {
+			a := effects.new_effect_set(effects.effect_alloc)!
+			b := effects.new_effect_set(effects.effect_io)!
+			u := a.union_with(b)!
+			bool_out = u.has(.alloc_fx)
+			bool_sec = u.has(.io_fx)
+		}
+		'effects_set_invalid_bits' {
+			if _ := effects.new_effect_set(u32(1) << 10) {
+				ok = true
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_audit_transitive_unsafe' {
+			src := 'module m\n\nfn callee() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n\nfn caller() {\n\tcallee()\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    't.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			mut rep := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_none
+			})!
+			defer {
+				rep.destroy()
+			}
+			f_caller := rep.find_function('m', '', 'caller') or {
+				return error('missing caller summary')
+			}
+			bool_out = f_caller.transitive.has(.unsafe_fx)
+			bool_sec = rep.is_sound_effect_system()
+			observed_writes = ['effects_state']
+		}
+		'effects_audit_unknown_edge' {
+			src := 'module m\n\ninterface Runner {\n\trun()\n}\n\nfn entry(r Runner) {\n\tr.run()\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'u.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			mut rep := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_none
+			})!
+			defer {
+				rep.destroy()
+			}
+			f_entry := rep.find_function('m', '', 'entry') or {
+				return error('missing entry summary')
+			}
+			int_out = i64(rep.unknown_edge_count())
+			bool_out = f_entry.transitive.has_unknown()
+			bool_sec = rep.is_sound_effect_system()
+			observed_writes = ['effects_state']
+		}
+		'effects_audit_forbid_unsafe' {
+			src := 'module m\n\nfn caller() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'f.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			mut rep := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .enforce_forbid_mask
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_unsafe
+			})!
+			defer {
+				rep.destroy()
+			}
+			bool_out = rep.passed()
+			int_out = i64(rep.diagnostic_count())
+			if rep.diagnostic_count() > 0 {
+				d0 := rep.diagnostic_at(0)!
+				text_out = d0.decl_name.clone()
+			}
+			observed_writes = ['effects_state']
+		}
+		'effects_audit_pure_fn' {
+			src := 'module m\n\nfn add(a int, b int) int {\n\treturn a + b\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'p.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			mut rep := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_none
+			})!
+			defer {
+				rep.destroy()
+			}
+			f_add := rep.find_function('m', '', 'add') or { return error('missing add summary') }
+			bool_out = f_add.transitive.is_pure_observed()
+			bool_sec = rep.is_sound_effect_system()
+			observed_writes = ['effects_state']
+		}
+		'effects_audit_project_mismatch' {
+			mut p1 := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'a.v'
+					content: 'module a\nfn f() int {\n\treturn 1\n}\n'
+				},
+			], drift_limits())!
+			defer {
+				p1.destroy()
+			}
+			mut p2 := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'b.v'
+					content: 'module b\nfn g() int {\n\treturn 2\n}\n'
+				},
+			], drift_limits())!
+			defer {
+				p2.destroy()
+			}
+			mut cg2 := inspect.build_call_graph(&p2)!
+			defer {
+				cg2.destroy()
+			}
+			if mut r := effects.audit(&p1, &cg2, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_none
+			})
+			{
+				r.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_audit_unset_mode' {
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'a.v'
+					content: 'module a\nfn f() int {\n\treturn 1\n}\n'
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			if mut r := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .unset
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_none
+			})
+			{
+				r.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_audit_uninitialized' {
+			zero_proj := inspect.Project{}
+			zero_cg := inspect.CallGraph{}
+			if mut r := effects.audit(&zero_proj, &zero_cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+				forbid_effects:     effects.effect_none
+			})
+			{
+				r.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		else {
+			return error('unsupported operation: ${op}')
+		}
+	}
+
+	mut frame_map := map[string]json2.Any{}
+	if 'effects_state' !in observed_writes {
+		frame_map['effects_state'] = json2.Any(0)
+	}
+	if frame_map.len > 0 {
+		frame_json := json2.Any(frame_map).json_str()
+		defer {
+			unsafe { frame_json.free() }
+		}
+		ctx.check_frame(case_id, frame_json)!
+	}
+
+	mut obs_map := map[string]json2.Any{}
+	obs_map['ok'] = json2.Any(ok)
+	obs_map['error_code'] = json2.Any(err_code)
+	obs_map['category'] = json2.Any(category)
+	obs_map['status'] = json2.Any(status)
+	obs_map['int_output'] = json2.Any(int_out)
+	obs_map['int_secondary'] = json2.Any(int_sec)
+	obs_map['bool_output'] = json2.Any(bool_out)
+	obs_map['bool_secondary'] = json2.Any(bool_sec)
+	obs_map['text_output'] = json2.Any(text_out)
+	obs_map['hex_output'] = json2.Any(hex_out)
+	obs := json2.Any(obs_map).json_str()
+	defer {
+		unsafe {
+			obs.free()
+			if err_code != '' {
+				err_code.free()
+			}
+			if text_out != '' {
+				text_out.free()
+			}
+			if hex_out != '' {
+				hex_out.free()
+			}
+		}
+	}
+	ctx.check_projection(case_id, obs)!
+	if !ctx.in_mutation {
+		payload := json2.decode[json2.Any](obs)!
+		ctx.record_observation_with_writes(case_id, payload, observed_writes)
+	}
+}
+
+fn test_inspect_effects_contract() ! {
+	cases := [
+		'effect-set-union-preserves-flags',
+		'effect-set-invalid-mask-fails-closed',
+		'transitive-propagation-inherits-callee-unsafe-effect',
+		'dynamic-or-ffi-call-records-unknown-edge',
+		'forbid-effects-policy-triggers-diagnostic',
+		'pure-function-observed-pure-still-disclaims-soundness',
+		'mismatched-callgraph-project-digest-fails-closed',
+		'unset-effect-mode-fails-closed',
+		'uninitialized-project-fails-closed',
+	]
+	outcome := drift_v.run_drift_case(drift_v.RunOptions{
+		contract: 'inspect-effects'
+		test:     'tools.drift.tests.inspect_effects_drift_test#test_inspect_effects_contract'
+		cases:    cases
+	}, fn (mut ctx drift_v.DriftContext) ! {
+		for cid in ctx.cases {
+			run_effects_case(mut ctx, cid)!
+		}
+	})!
+	assert outcome == 'passed'
+}

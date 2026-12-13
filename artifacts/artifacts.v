@@ -473,14 +473,19 @@ fn new_json_buf(cap_est int, max_bytes u64) JsonBuf {
 	if init_cap > 4096 {
 		init_cap = 4096
 	}
+	mut buf := []u8{cap: init_cap}
+	// JsonBuf owns buf exclusively while growing; .noslices releases superseded
+	// backing buffers on reallocation under -gc none.
+	unsafe { buf.flags.set(.noslices) }
 	return JsonBuf{
 		max_bytes: max_bytes
-		buf:       []u8{cap: init_cap}
+		buf:       buf
 	}
 }
 
 fn (mut jb JsonBuf) ensure(extra int) ! {
-	if extra < 0 || u64(extra) > jb.max_bytes || u64(jb.buf.len) > jb.max_bytes - u64(extra) {
+	if extra < 0 || extra > max_int - jb.buf.len || u64(extra) > jb.max_bytes
+		|| u64(jb.buf.len) > jb.max_bytes - u64(extra) {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'emitted json exceeds max_json_bytes')
 	}
 }
@@ -697,6 +702,7 @@ fn emit_spdx_json(m &Manifest, created_rfc3339 string, max_bytes u64) ![]u8 {
 	}
 	jb.push_str(']}')!
 	ok = true
+	unsafe { jb.buf.flags.clear(.noslices) }
 	return jb.buf
 }
 
@@ -768,6 +774,7 @@ fn emit_cyclonedx_json(m &Manifest, created_rfc3339 string, max_bytes u64) ![]u8
 	}
 	jb.push_str(']}')!
 	ok = true
+	unsafe { jb.buf.flags.clear(.noslices) }
 	return jb.buf
 }
 

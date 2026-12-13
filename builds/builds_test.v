@@ -601,3 +601,55 @@ fn test_duplicate_inputs_cdeps_non_repro_and_metadata_bounds() ! {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_cache_grows_past_initial_64_capacity_without_leak() ! {
+	mut cache := new_cache(128, 4096, .read_write)!
+	defer {
+		cache.destroy()
+	}
+	payload := [u8(0xAA), 0xBB, 0xCC, 0xDD]
+	defer {
+		unsafe { payload.free() }
+	}
+	mut first_key := inspect.Digest{}
+	mut last_key := inspect.Digest{}
+	for i in 0 .. 80 {
+		mut name_bytes := []u8{len: 6, cap: 6}
+		name_bytes[0] = `p`
+		name_bytes[1] = `k`
+		name_bytes[2] = `g`
+		name_bytes[3] = `_`
+		name_bytes[4] = u8(`0` + (i / 10))
+		name_bytes[5] = u8(`0` + (i % 10))
+		pkg_name := name_bytes.bytestr()
+		unsafe { name_bytes.free() }
+		mut plan := plan_build(BuildSpec{
+			name:      pkg_name
+			version:   '1.0.0'
+			toolchain: make_pin()
+			mode:      .gc_none_prod
+			isolation: .strict_hermetic
+		}, make_limits())!
+		unsafe { pkg_name.free() }
+		if i == 0 {
+			first_key = plan.cache_key()
+		}
+		if i == 79 {
+			last_key = plan.cache_key()
+		}
+		mut art := record_artifact(&plan, mut cache, 'bin/out', payload)!
+		art.destroy()
+		plan.destroy()
+	}
+	assert cache.len() == 80
+	h0 := cache.get(first_key) or {
+		assert false
+		return
+	}
+	assert h0.payload_view == payload
+	h79 := cache.get(last_key) or {
+		assert false
+		return
+	}
+	assert h79.payload_view == payload
+}

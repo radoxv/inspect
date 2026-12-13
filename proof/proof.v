@@ -182,7 +182,8 @@ fn has_control_newline(s string) bool {
 }
 
 fn lean_ident_str(id string) string {
-	mut buf := []u8{cap: id.len + 4}
+	mut buf := []u8{cap: id.len + 8}
+	unsafe { buf.flags.set(.noslices) }
 	append_lean_ident(mut buf, id)
 	res := buf.bytestr()
 	unsafe { buf.free() }
@@ -255,6 +256,7 @@ fn compute_spec_digest(name string, commit_sha string, model_digest inspect.Dige
 		}
 	}
 	mut buf := []u8{cap: cap_est}
+	unsafe { buf.flags.set(.noslices) }
 	defer {
 		unsafe { buf.free() }
 	}
@@ -702,6 +704,7 @@ pub fn export_obligations(spec_in &ProofSpec, format ProverFormat, limits spec.E
 		cap_est
 	}
 	mut buf := []u8{cap: init_cap}
+	unsafe { buf.flags.set(.noslices) }
 	defer {
 		unsafe {
 			m_hex.free()

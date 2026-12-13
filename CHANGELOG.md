@@ -9,6 +9,11 @@ All notable changes to `radoxv/inspect` are documented in this file.
   4096-byte initial capacity by marking the owned builder buffer `.noslices`
   during growth (clearing `.noslices` before handing the immutable buffer to
   `SbomDocument`) and guarding `ensure()` against `int` length overflow.
+- **`inspect.builds`, `inspect.architecture`, `inspect.proof`:** prevent `-gc none`
+  reallocation leaks by setting `.noslices` on `BuildCache.entries` (growth past
+  64), `check_rules` `violations` (growth past 64, cleared before returning
+  `ArchReport`), and local scratch/export byte buffers in `proof/proof.v`
+  (including `lean_ident_str('')` initial capacity `id.len + 8`).
 
 ## 0.1.1
 

@@ -581,3 +581,67 @@ fn test_from_project_nested_module_cycle_and_self_import() ! {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_check_rules_grows_past_initial_64_violations_without_leak() ! {
+	src_mods := ['a.m0', 'a.m1', 'a.m2', 'a.m3', 'a.m4', 'a.m5', 'a.m6', 'a.m7', 'a.m8', 'a.m9']
+	dst_mods := ['b.m0', 'b.m1', 'b.m2', 'b.m3', 'b.m4', 'b.m5', 'b.m6', 'b.m7', 'b.m8', 'b.m9']
+	defer {
+		unsafe {
+			(&array(&src_mods)).free()
+			(&array(&dst_mods)).free()
+		}
+	}
+	mut mods := []string{cap: 20}
+	for s in src_mods {
+		mods << s
+	}
+	for d in dst_mods {
+		mods << d
+	}
+	defer {
+		unsafe { (&array(&mods)).free() }
+	}
+	mut edges := []DependencyEdge{cap: 100}
+	for s in src_mods {
+		for d in dst_mods {
+			edges << DependencyEdge{
+				from_module: s
+				to_module:   d
+			}
+		}
+	}
+	defer {
+		unsafe { edges.free() }
+	}
+	mut g := from_edges(mods, edges, GraphLimits{
+		max_nodes:      32
+		max_edges:      128
+		max_cycles:     16
+		max_violations: 128
+	})!
+	defer {
+		g.destroy()
+	}
+	rules := [
+		ArchitectureRule{
+			id:          'deny_a_to_b'
+			from_prefix: 'a'
+			to_prefix:   'b'
+			action:      .deny
+			scope:       .direct_only
+		},
+	]
+	defer {
+		unsafe { rules.free() }
+	}
+	mut rep := check_rules(&g, rules, 128)!
+	defer {
+		rep.destroy()
+	}
+	assert !rep.passed()
+	assert rep.violation_count() == 100
+	v0 := rep.violation_at(0)!
+	assert v0.rule_id == 'deny_a_to_b'
+	v99 := rep.violation_at(99)!
+	assert v99.rule_id == 'deny_a_to_b'
+}

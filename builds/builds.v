@@ -597,8 +597,12 @@ pub fn new_cache(max_entries int, max_entry_bytes u64, policy CachePolicy) !Buil
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid cache config')
 	}
 	init_cap := if max_entries < 64 { max_entries } else { 64 }
+	mut entries := []BuildArtifact{cap: init_cap}
+	// BuildCache exclusively owns entries and never exposes slices of it;
+	// .noslices frees superseded backing arrays when growing past 64 under -gc none.
+	unsafe { entries.flags.set(.noslices) }
 	return BuildCache{
-		entries:      []BuildArtifact{cap: init_cap}
+		entries:      entries
 		max_entries:  max_entries
 		max_bytes:    max_entry_bytes
 		cache_policy: policy

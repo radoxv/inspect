@@ -653,6 +653,16 @@ fn test_negative_validation_and_idempotent_destroy() {
 	assert !ps.is_valid()
 }
 
+fn test_lean_ident_empty_and_digit_prefix_no_leak() {
+	empty_lid := lean_ident_str('')
+	assert empty_lid == 'ob_empty'
+	unsafe { empty_lid.free() }
+
+	digit_lid := lean_ident_str('9abc')
+	assert digit_lid == 'ob_9abc'
+	unsafe { digit_lid.free() }
+}
+
 fn test_newline_injection_lean_collision_and_smt_validity() {
 	md := sample_model_digest()
 	sha := sample_commit_sha()

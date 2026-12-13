@@ -1060,6 +1060,9 @@ pub fn check_rules(graph &DependencyGraph, rules []ArchitectureRule, max_violati
 	mut ok := false
 	init_cap := if max_violations < 64 { max_violations } else { 64 }
 	mut violations := []RuleViolation{cap: init_cap}
+	// violations is exclusively owned while growing; .noslices frees superseded
+	// backing buffers past 64 under -gc none and is cleared before returning ArchReport.
+	unsafe { violations.flags.set(.noslices) }
 	defer {
 		if !ok {
 			for v in violations {
@@ -1191,6 +1194,7 @@ pub fn check_rules(graph &DependencyGraph, rules []ArchitectureRule, max_violati
 		}
 	}
 
+	unsafe { violations.flags.clear(.noslices) }
 	ok = true
 	return ArchReport{
 		violations:  violations

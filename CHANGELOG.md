@@ -4,6 +4,8 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+## 0.1.2
+
 - **`inspect.artifacts` (`artifacts/artifacts.v`):** fix `-gc none` memory leak in
   `JsonBuf` when emitted SPDX 2.3, CycloneDX 1.5, or SLSA JSON exceeds the
   4096-byte initial capacity by marking the owned builder buffer `.noslices`

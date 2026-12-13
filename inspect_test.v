@@ -455,3 +455,199 @@ fn test_canonical_file_ordering_independent_of_input_order() ! {
 		assert da.name == db.name
 	}
 }
+
+fn find_decl_in_file(proj &Project, path string, name string) !Decl {
+	for i in 0 .. proj.decl_count() {
+		d := proj.decl_at(i)!
+		f := proj.file_at(d.file_index)!
+		if f.path == path && d.name == name {
+			return d
+		}
+	}
+	return errors.new_literal(err_out_of_bounds, .invalid_input, 'decl not found')
+}
+
+fn test_homonymous_imported_modules_disambiguation_and_ambiguity() ! {
+	fx := SourceInput{
+		path:    'x/util/util.v'
+		content: 'module util\npub fn helper() int {\n\treturn 1\n}\npub fn only_x() int {\n\treturn 10\n}\n'
+	}
+	fy := SourceInput{
+		path:    'y/util/util.v'
+		content: 'module util\npub fn helper() int {\n\treturn 2\n}\npub fn only_y() int {\n\treturn 20\n}\n'
+	}
+
+	// 1. Aliased imports resolve deterministically to the exact canonical module,
+	// regardless of input file ordering or lexicographic module path ordering.
+	f_aliased := SourceInput{
+		path:    'app/main.v'
+		content: 'module app\nimport x.util\nimport y.util as yutil\npub fn run() {\n\t_ = util.helper()\n\t_ = yutil.helper()\n\t_ = util.only_y()\n}\n'
+	}
+	perms := [
+		[fx, fy, f_aliased],
+		[fy, fx, f_aliased],
+		[f_aliased, fy, fx],
+	]
+	defer {
+		for p in perms {
+			unsafe { p.free() }
+		}
+		unsafe { perms.free() }
+	}
+	for files in perms {
+		mut proj := parse_project(sample_pin(), files, default_limits())!
+		mut cg := build_call_graph(&proj) or {
+			proj.destroy()
+			return err
+		}
+		dx := find_decl_in_file(&proj, 'x/util/util.v', 'helper') or {
+			cg.destroy()
+			proj.destroy()
+			return err
+		}
+		dy := find_decl_in_file(&proj, 'y/util/util.v', 'helper') or {
+			cg.destroy()
+			proj.destroy()
+			return err
+		}
+		run_d := find_decl_in_file(&proj, 'app/main.v', 'run') or {
+			cg.destroy()
+			proj.destroy()
+			return err
+		}
+		mut callees := cg.callees_of(run_d.id) or {
+			cg.destroy()
+			proj.destroy()
+			return err
+		}
+		assert callees.len() == 3
+		e0 := callees.at(0)!
+		e1 := callees.at(1)!
+		e2 := callees.at(2)!
+		assert e0.callee_name == 'util.helper' && e0.callee_decl_id == dx.id
+		assert e1.callee_name == 'yutil.helper' && e1.callee_decl_id == dy.id
+		// Calling a symbol that only exists in y.util via x.util stays unresolved (-1).
+		assert e2.callee_name == 'util.only_y' && e2.callee_decl_id == -1
+		assert cg.unknown_edge_count() == 1
+		callees.destroy()
+		cg.destroy()
+		proj.destroy()
+	}
+
+	// 2. Unaliased colliding imports (import x.util + import y.util) must stay
+	// ambiguous (callee_decl_id == -1) independent of import order and file order.
+	f_collide_xy := SourceInput{
+		path:    'app/main.v'
+		content: 'module app\nimport x.util\nimport y.util\npub fn run() {\n\t_ = util.helper()\n}\n'
+	}
+	f_collide_yx := SourceInput{
+		path:    'app/main.v'
+		content: 'module app\nimport y.util\nimport x.util\npub fn run() {\n\t_ = util.helper()\n}\n'
+	}
+	collide_cases := [
+		[fx, fy, f_collide_xy],
+		[fy, fx, f_collide_xy],
+		[fx, fy, f_collide_yx],
+		[fy, fx, f_collide_yx],
+	]
+	defer {
+		for p in collide_cases {
+			unsafe { p.free() }
+		}
+		unsafe { collide_cases.free() }
+	}
+	for files in collide_cases {
+		mut proj := parse_project(sample_pin(), files, default_limits())!
+		mut cg := build_call_graph(&proj) or {
+			proj.destroy()
+			return err
+		}
+		run_d := find_decl_in_file(&proj, 'app/main.v', 'run') or {
+			cg.destroy()
+			proj.destroy()
+			return err
+		}
+		mut callees := cg.callees_of(run_d.id) or {
+			cg.destroy()
+			proj.destroy()
+			return err
+		}
+		assert callees.len() == 1
+		e0 := callees.at(0)!
+		assert e0.callee_name == 'util.helper' && e0.callee_decl_id == -1
+		assert cg.unknown_edge_count() == 1
+		callees.destroy()
+		cg.destroy()
+		proj.destroy()
+	}
+
+	// 3. Importing an absent homonymous module (z.util) must never falsely bind to x.util or y.util.
+	f_absent := SourceInput{
+		path:    'app/main.v'
+		content: 'module app\nimport z.util\npub fn run() {\n\t_ = util.helper()\n}\n'
+	}
+	absent_files := [fx, fy, f_absent]
+	mut proj_absent := parse_project(sample_pin(), absent_files, default_limits()) or {
+		unsafe { absent_files.free() }
+		return err
+	}
+	unsafe { absent_files.free() }
+	defer {
+		proj_absent.destroy()
+	}
+	mut cg_absent := build_call_graph(&proj_absent)!
+	defer {
+		cg_absent.destroy()
+	}
+	assert cg_absent.edge_count() == 1
+	assert cg_absent.edge_at(0)!.callee_decl_id == -1
+	assert cg_absent.unknown_edge_count() == 1
+
+	// 4. Non-canonical homonymous modules (two directories or flat duplicates with the
+	// same short module name) stay ambiguous (-1) independent of file order.
+	f_dir_a := SourceInput{
+		path:    'pkg_a/u.v'
+		content: 'module util\npub fn helper() int {\n\treturn 1\n}\n'
+	}
+	f_dir_b := SourceInput{
+		path:    'pkg_b/u.v'
+		content: 'module util\npub fn helper() int {\n\treturn 2\n}\n'
+	}
+	f_call_x := SourceInput{
+		path:    'app/main.v'
+		content: 'module app\nimport x.util\npub fn run() {\n\t_ = util.helper()\n}\n'
+	}
+	amb_sets := [
+		[f_dir_a, f_dir_b, f_call_x],
+		[f_dir_b, f_dir_a, f_call_x],
+		[
+			SourceInput{
+				path:    'u1.v'
+				content: 'module util\npub fn helper() int {\n\treturn 1\n}\n'
+			},
+			SourceInput{
+				path:    'u2.v'
+				content: 'module util\npub fn helper() int {\n\treturn 2\n}\n'
+			},
+			f_call_x,
+		],
+	]
+	defer {
+		for s in amb_sets {
+			unsafe { s.free() }
+		}
+		unsafe { amb_sets.free() }
+	}
+	for files in amb_sets {
+		mut proj := parse_project(sample_pin(), files, default_limits())!
+		mut cg := build_call_graph(&proj) or {
+			proj.destroy()
+			return err
+		}
+		assert cg.edge_count() == 1
+		assert cg.edge_at(0)!.callee_decl_id == -1
+		assert cg.unknown_edge_count() == 1
+		cg.destroy()
+		proj.destroy()
+	}
+}

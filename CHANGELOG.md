@@ -4,7 +4,12 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
-- No unreleased changes since `0.1.0`.
+## 0.1.1
+
+- **`inspect` (`parser.v`):** eliminate file-order-dependent concrete call-edge
+  resolution across homonymous imported modules (e.g. `x.util` vs `y.util`);
+  resolve unambiguously by canonical module path/directory when unique and leave
+  ambiguous or absent homonymous imports conservative (`callee_decl_id == -1`).
 
 ## 0.1.0
 

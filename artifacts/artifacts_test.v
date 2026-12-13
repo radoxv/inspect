@@ -721,3 +721,251 @@ fn test_cyclonedx_disambiguates_same_named_v_and_c_deps() ! {
 	}
 	assert cr0 == expected_creator
 }
+
+fn indexed_label(prefix string, idx int) string {
+	mut digits := [20]u8{}
+	mut n := 0
+	mut cur := idx
+	if cur == 0 {
+		digits[0] = `0`
+		n = 1
+	} else {
+		for cur > 0 {
+			digits[n] = u8(`0` + (cur % 10))
+			cur /= 10
+			n++
+		}
+	}
+	mut buf := []u8{len: prefix.len + n}
+	for i in 0 .. prefix.len {
+		buf[i] = prefix[i]
+	}
+	for i in 0 .. n {
+		buf[prefix.len + i] = digits[n - 1 - i]
+	}
+	res := buf.bytestr()
+	unsafe { buf.free() }
+	return res
+}
+
+fn test_large_sbom_and_slsa_exceeding_4096_bytes_and_limit() ! {
+	n_v := 40
+	n_c := 20
+	seed_v := [u8(0x11), 0x22, 0x33]
+	seed_c := [u8(0x44), 0x55, 0x66]
+	seed_i := [u8(0x77), 0x88, 0x99]
+	d_v := inspect.sha256_bytes(seed_v)
+	d_c := inspect.sha256_bytes(seed_c)
+	d_i := inspect.sha256_bytes(seed_i)
+	unsafe {
+		seed_v.free()
+		seed_c.free()
+		seed_i.free()
+	}
+
+	flags := ['-gc', 'none']
+	mut deps := []builds.DepLock{cap: n_v}
+	mut c_deps := []builds.CDepPin{cap: n_c}
+	inputs := [
+		builds.BuildInput{
+			path:     'src/main.v'
+			digest:   d_i
+			byte_len: 128
+		},
+	]
+	defer {
+		for i in 0 .. deps.len {
+			unsafe { deps[i].name.free() }
+		}
+		for i in 0 .. c_deps.len {
+			unsafe { c_deps[i].name.free() }
+		}
+		unsafe {
+			(&array(&flags)).free()
+			deps.free()
+			c_deps.free()
+			inputs.free()
+		}
+	}
+	for i in 0 .. n_v {
+		deps << builds.DepLock{
+			name:           indexed_label('vdep-component-pkg-', i)
+			repo_url:       'https://github.com/radoxv/dep'
+			version:        '1.2.3'
+			commit_sha:     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+			content_digest: d_v
+			deps:           []string{}
+		}
+	}
+	for i in 0 .. n_c {
+		c_deps << builds.CDepPin{
+			name:       indexed_label('cdep-native-lib-', i)
+			version:    '2.4.6'
+			pkg_digest: d_c
+			link_flags: []string{}
+		}
+	}
+
+	build_lim := builds.BuildLimits{
+		max_deps:           64
+		max_c_deps:         32
+		max_inputs:         16
+		max_flags:          16
+		max_cache_entries:  16
+		max_artifact_bytes: 65536
+	}
+	mut plan := builds.plan_build(builds.BuildSpec{
+		name:      'large-sbom-app'
+		version:   '3.1.4'
+		toolchain: art_pin()
+		mode:      .gc_none_prod
+		isolation: .strict_hermetic
+		flags:     flags
+		deps:      deps
+		c_deps:    c_deps
+		inputs:    inputs
+	}, build_lim)!
+	defer {
+		plan.destroy()
+	}
+	payload := [u8(0x7f), `E`, `L`, `F`, 0x02, 0x01, 0x01, 0x00]
+	defer {
+		unsafe { payload.free() }
+	}
+	mut art := make_sample_artifact(&plan, payload)!
+	defer {
+		art.destroy()
+	}
+	ts := clock.new_timestamp(1700000000, 0, 0, .utc_z, 0, .manual)!
+	mut m := build_manifest(&plan, &art, 'https://artifacts.example/large-sbom-app-3.1.4', ts,
+		ManifestLimits{
+			max_deps:   64
+			max_inputs: 16
+		})!
+	defer {
+		m.destroy()
+	}
+
+	lim := SbomLimits{
+		max_json_bytes: 65536
+	}
+	jlim := cjson.JsonLimits{
+		max_bytes:        65536
+		max_depth:        32
+		max_tokens:       65536
+		max_string_bytes: 65536
+		max_members:      65536
+	}
+
+	// SPDX 2.3 JSON > 16 KiB exercises multiple JsonBuf reallocations past 4096 B.
+	mut spdx := export_sbom(&m, .spdx_2_3_json, lim)!
+	defer {
+		spdx.destroy()
+	}
+	spdx_len := spdx.json_bytes().len
+	assert spdx_len > 16384
+	mut spdx_doc := cjson.parse(spdx.json_bytes(), jlim, .reject)!
+	defer {
+		spdx_doc.destroy()
+	}
+	spdx_root := spdx_doc.root()!
+	spdx_pkgs := spdx_root.get('packages') or { return error('missing packages') }
+	assert spdx_pkgs.len() == 1 + n_v + n_c
+	spdx_rels := spdx_root.get('relationships') or { return error('missing relationships') }
+	assert spdx_rels.len() == 1 + n_v + n_c
+
+	// CycloneDX 1.5 JSON > 8 KiB exercises JsonBuf reallocations past 4096 B.
+	mut cdx := export_sbom(&m, .cyclonedx_1_5_json, lim)!
+	defer {
+		cdx.destroy()
+	}
+	cdx_len := cdx.json_bytes().len
+	assert cdx_len > 8192
+	mut cdx_doc := cjson.parse(cdx.json_bytes(), jlim, .reject)!
+	defer {
+		cdx_doc.destroy()
+	}
+	cdx_comps := cdx_doc.root()!.get('components') or { return error('missing components') }
+	assert cdx_comps.len() == n_v + n_c
+
+	// SLSA Provenance JSON > 4096 B exercises JsonBuf reallocation past 4096 B.
+	mut prov := create_provenance(&m, 'builder://ci-large', 'inv-large-1', SignatureReceipt{
+		subject_digest: m.artifact_digest()
+		status:         .verified_by_external_verifier
+	}, ReproReceipt{
+		subject_digest: m.artifact_digest()
+		status:         .reproduced_match
+	})!
+	defer {
+		prov.destroy()
+	}
+	slsa := prov.export_slsa_json(lim)!
+	defer {
+		unsafe { slsa.free() }
+	}
+	slsa_len := slsa.len
+	assert slsa_len > 4096
+	slsa_bytes := slsa.bytes()
+	defer {
+		unsafe { slsa_bytes.free() }
+	}
+	mut slsa_doc := cjson.parse(slsa_bytes, jlim, .reject)!
+	defer {
+		slsa_doc.destroy()
+	}
+	pred := slsa_doc.root()!.get('predicate') or { return error('missing predicate') }
+	bdef := pred.get('buildDefinition') or { return error('missing buildDefinition') }
+	rdeps := bdef.get('resolvedDependencies') or { return error('missing resolvedDependencies') }
+	assert rdeps.len() == n_v + n_c
+
+	// Exact max_json_bytes boundary succeeds for large SPDX document.
+	mut spdx_exact := export_sbom(&m, .spdx_2_3_json, SbomLimits{
+		max_json_bytes: u64(spdx_len)
+	})!
+	defer {
+		spdx_exact.destroy()
+	}
+	assert spdx_exact.digest().equal(spdx.digest())
+
+	// Fail-closed off-by-one and mid-growth limits (> 4096 B) must reject with 90803 and 0 leaks.
+	if mut bad := export_sbom(&m, .spdx_2_3_json, SbomLimits{
+		max_json_bytes: u64(spdx_len - 1)
+	})
+	{
+		bad.destroy()
+		assert false, 'expected err_limit_exceeded at spdx_len - 1'
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+	if mut bad := export_sbom(&m, .spdx_2_3_json, SbomLimits{
+		max_json_bytes: 5000
+	})
+	{
+		bad.destroy()
+		assert false, 'expected err_limit_exceeded at mid-growth 5000'
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+	if mut bad := export_sbom(&m, .cyclonedx_1_5_json, SbomLimits{
+		max_json_bytes: u64(cdx_len - 1)
+	})
+	{
+		bad.destroy()
+		assert false, 'expected err_limit_exceeded at cdx_len - 1'
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+	if bad_slsa := prov.export_slsa_json(SbomLimits{
+		max_json_bytes: u64(slsa_len - 1)
+	})
+	{
+		unsafe { bad_slsa.free() }
+		assert false, 'expected err_limit_exceeded at slsa_len - 1'
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+}

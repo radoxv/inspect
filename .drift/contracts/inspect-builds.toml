@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "inspect-builds"
-intent = "Verify inspect.builds: fail-closed pinned BuildSpec and DepLock validation, dependency DAG cycle detection, toolchain/flag-sensitive canonical cache keys, CRC32C-framed BuildCache encoding and corruption rejection, and error-atomic cache policies."
+intent = "Verify inspect.builds: fail-closed pinned BuildSpec and DepLock validation, dependency DAG cycle detection, toolchain/flag-sensitive canonical cache keys, CRC32C-framed BuildCache encoding and corruption rejection, error-atomic cache policies, and incremental reverse-dependency BuildGraph invalidation in canonical topological order."
 
 [use]
 profile = "inspect-api@1"
@@ -100,6 +100,86 @@ when.operation = "builds_plan_unset_mode"
 then.ok = false
 then.error_code = "90601"
 then.category = "invalid_input"
+
+[cases.invalidation-reverse-closure-canonical-topo]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_inv_reverse_closure"
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.int_secondary = 1
+then.text_output = "core->lib_b->lib_c->app"
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.invalidation-toolchain-change-rebuilds-all]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_inv_toolchain_change"
+then.ok = true
+then.error_code = ""
+then.int_output = 5
+then.int_secondary = 0
+then.bool_output = true
+then.text_output = "toolchain_changed"
+
+[cases.invalidation-diff-removed-dependency-propagates]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_inv_removed_dep"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 3
+then.text_output = "b->c"
+then.bool_output = true
+
+[cases.invalidation-generated-input-propagates]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_inv_generated_input"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 3
+then.text_output = "lib_c->app"
+then.bool_output = true
+
+[cases.invalidation-unknown-input-conservative-rebuilds-all]
+at = ["unit"]
+writes = ["builds_state"]
+when.operation = "builds_inv_unknown_conservative"
+then.ok = true
+then.error_code = ""
+then.int_output = 5
+then.int_secondary = 0
+then.bool_output = true
+then.text_output = "unknown_input_conservative"
+
+[cases.invalidation-unknown-input-reject-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "builds_inv_unknown_reject"
+then.ok = false
+then.error_code = "90612"
+then.category = "not_found"
+
+[cases.invalidation-graph-cycle-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "builds_inv_graph_cycle"
+then.ok = false
+then.error_code = "90604"
+then.category = "conflict"
+
+[cases.invalidation-unknown-target-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "builds_inv_unknown_target"
+then.ok = false
+then.error_code = "90611"
+then.category = "not_found"
 
 [approval]
 behavior_ref = "dr2b:3bdc0b939702"

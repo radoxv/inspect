@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "inspect-api"
-intent = "Verify inspect.api: single-AST ApiSurface extraction and deterministic surface_digest, reflexive ApiDiff, source-breaking vs ABI-breaking differentiation (struct field and enum variant reordering), versioned ApiRule enforcement, and fail-closed zero/unset inputs."
+intent = "Verify inspect.api: single-AST ApiSurface extraction and deterministic surface_digest, reflexive ApiDiff, source-breaking vs ABI-breaking differentiation (struct field and enum variant reordering), versioned ApiRule enforcement, opt-in bounded-Levenshtein rename suggestions preserving ApiDiff, and fail-closed zero/unset inputs."
 
 [use]
 profile = "inspect-api@1"
@@ -109,6 +109,62 @@ then.text_output = "vlib-shadow"
 at = ["unit"]
 writes = []
 when.operation = "api_diff_unset_policy"
+then.ok = false
+then.error_code = "90201"
+then.category = "invalid_input"
+
+[cases.rename-suggest-bounded-preserves-api-diff]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_rename_bounded_preserves_diff"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "demo.compute_sum->demo.compute_sums"
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.rename-prefilter-blocks-incompatible-signatures]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_rename_prefilter_incompatible"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.bool_output = true
+
+[cases.rename-greedy-tie-break-canonical-and-ambiguous]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_rename_greedy_tie"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.text_output = "foo1->foo2"
+then.bool_output = true
+
+[cases.rename-strict-unique-suppresses-ambiguity]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_rename_strict_unique"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.bool_output = true
+
+[cases.rename-utf8-scalar-distance-exact]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_rename_utf8_distance"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+
+[cases.rename-invalid-policy-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "api_rename_invalid_policy"
 then.ok = false
 then.error_code = "90201"
 then.category = "invalid_input"

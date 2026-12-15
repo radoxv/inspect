@@ -5,7 +5,7 @@ module inspect
 
 import base.errors
 
-pub const version = '0.1.2'
+pub const version = '0.2.0'
 
 // Stable error codes for root module inspect (90000..90099).
 pub const err_invalid_config = 90001

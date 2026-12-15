@@ -412,6 +412,248 @@ fn run_api_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'api_rename_bounded_preserves_diff' {
+			old_src := 'module demo\n\npub fn compute_sum(a int, b int) int {\n\treturn a + b\n}\n'
+			new_src := 'module demo\n\npub fn compute_sums(a int, b int) int {\n\treturn a + b\n}\n'
+			mut p_old := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: old_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_old.destroy()
+			}
+			mut p_new := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: new_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_new.destroy()
+			}
+			mut s_old := api.extract_surface(&p_old, api_drift_limits())!
+			defer {
+				s_old.destroy()
+			}
+			mut s_new := api.extract_surface(&p_new, api_drift_limits())!
+			defer {
+				s_new.destroy()
+			}
+			mut d_before := api.diff_surfaces(&s_old, &s_new, api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 16
+			})!
+			defer {
+				d_before.destroy()
+			}
+			mut rep := api.suggest_renames(&s_old, &s_new, api.RenamePolicy{
+				max_distance:    2
+				max_suggestions: 16
+				match_policy:    .one_to_one_greedy
+			})!
+			defer {
+				rep.destroy()
+			}
+			mut d_after := api.diff_surfaces(&s_old, &s_new, api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 16
+			})!
+			defer {
+				d_after.destroy()
+			}
+			int_out = i64(rep.suggestion_count())
+			if rep.suggestion_count() > 0 {
+				s0 := rep.suggestion_at(0)!
+				text_out = '${s0.old_symbol}->${s0.new_symbol}'
+			}
+			mut diff_same := d_before.overall_compat() == .source_breaking
+				&& d_before.overall_compat() == d_after.overall_compat()
+				&& d_before.is_source_compatible() == d_after.is_source_compatible()
+				&& !d_before.is_source_compatible()
+				&& d_before.abi_checked() == d_after.abi_checked()
+				&& d_before.is_abi_compatible() == d_after.is_abi_compatible()
+				&& d_before.change_count() == d_after.change_count()
+			if diff_same {
+				for idx in 0 .. d_before.change_count() {
+					cb := d_before.change_at(idx)!
+					ca := d_after.change_at(idx)!
+					if cb.kind != ca.kind || cb.compat != ca.compat
+						|| cb.symbol_name != ca.symbol_name || cb.detail != ca.detail {
+						diff_same = false
+						break
+					}
+				}
+			}
+			bool_out = diff_same
+			bool_sec = rep.is_complete_rename_proof()
+			observed_writes = ['api_state']
+		}
+		'api_rename_prefilter_incompatible' {
+			mut p_old := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'a.v'
+					content: 'module mod_a\npub fn alpha(x int) int { return x }\npub struct Box {\npub:\n\tv int\n}\npub fn (b Box) reset() {}\n'
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_old.destroy()
+			}
+			mut p_new := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'a.v'
+					content: 'module mod_a\npub fn alpha2(x int, y int) int { return x + y }\npub fn alpha3(x int) (int, int) { return x, x }\npub struct Box {\npub:\n\tv int\n}\npub fn (b Other) resets() {}\n'
+				},
+				inspect.SourceInput{
+					path:    'b.v'
+					content: 'module mod_b\npub fn aloha(x int) int { return x }\n'
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_new.destroy()
+			}
+			mut s_old := api.extract_surface(&p_old, api_drift_limits())!
+			defer {
+				s_old.destroy()
+			}
+			mut s_new := api.extract_surface(&p_new, api_drift_limits())!
+			defer {
+				s_new.destroy()
+			}
+			mut rep := api.suggest_renames(&s_old, &s_new, api.RenamePolicy{
+				max_distance:    2
+				max_suggestions: 16
+				match_policy:    .one_to_one_greedy
+			})!
+			defer {
+				rep.destroy()
+			}
+			int_out = i64(rep.suggestion_count())
+			bool_out = rep.removed_count() > 0 && rep.added_count() > 0
+			observed_writes = ['api_state']
+		}
+		'api_rename_greedy_tie' {
+			old_src := 'module demo\npub fn foo1(x int) int { return x }\n'
+			new_src := 'module demo\npub fn foo3(x int) int { return x }\npub fn foo2(x int) int { return x }\n'
+			mut p_old := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: old_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_old.destroy()
+			}
+			mut p_new := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: new_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_new.destroy()
+			}
+			mut s_old := api.extract_surface(&p_old, api_drift_limits())!
+			defer {
+				s_old.destroy()
+			}
+			mut s_new := api.extract_surface(&p_new, api_drift_limits())!
+			defer {
+				s_new.destroy()
+			}
+			mut rep := api.suggest_renames(&s_old, &s_new, api.RenamePolicy{
+				max_distance:    1
+				max_suggestions: 16
+				match_policy:    .one_to_one_greedy
+			})!
+			defer {
+				rep.destroy()
+			}
+			int_out = i64(rep.suggestion_count())
+			if rep.suggestion_count() > 0 {
+				s0 := rep.suggestion_at(0)!
+				text_out = '${s0.old_name}->${s0.new_name}'
+				bool_out = s0.ambiguous
+			}
+			observed_writes = ['api_state']
+		}
+		'api_rename_strict_unique' {
+			old_src := 'module demo\npub fn foo1(x int) int { return x }\n'
+			new_src := 'module demo\npub fn foo3(x int) int { return x }\npub fn foo2(x int) int { return x }\n'
+			mut p_old := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: old_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_old.destroy()
+			}
+			mut p_new := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: new_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_new.destroy()
+			}
+			mut s_old := api.extract_surface(&p_old, api_drift_limits())!
+			defer {
+				s_old.destroy()
+			}
+			mut s_new := api.extract_surface(&p_new, api_drift_limits())!
+			defer {
+				s_new.destroy()
+			}
+			mut rep := api.suggest_renames(&s_old, &s_new, api.RenamePolicy{
+				max_distance:    1
+				max_suggestions: 16
+				match_policy:    .strict_unique_best
+			})!
+			defer {
+				rep.destroy()
+			}
+			int_out = i64(rep.suggestion_count())
+			bool_out = rep.ambiguous_count() == 1
+			observed_writes = ['api_state']
+		}
+		'api_rename_utf8_distance' {
+			res := api.bounded_levenshtein('café', 'cafe', 1)!
+			int_out = i64(res.distance)
+			bool_out = res.within_bound
+			observed_writes = ['api_state']
+		}
+		'api_rename_invalid_policy' {
+			src := 'module demo\npub fn add(a int, b int) int { return a + b }\n'
+			mut proj := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: src
+				},
+			], api_drift_source_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut surf := api.extract_surface(&proj, api_drift_limits())!
+			defer {
+				surf.destroy()
+			}
+			if mut rep := api.suggest_renames(&surf, &surf, api.RenamePolicy{
+				max_distance:    0
+				max_suggestions: 8
+				match_policy:    .one_to_one_greedy
+			})
+			{
+				rep.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -469,6 +711,12 @@ fn test_inspect_api_contract() ! {
 		'api-rule-detects-missing-pub-doc',
 		'api-rule-forbids-vlib-shadow-name',
 		'diff-unset-strictness-fails-closed',
+		'rename-suggest-bounded-preserves-api-diff',
+		'rename-prefilter-blocks-incompatible-signatures',
+		'rename-greedy-tie-break-canonical-and-ambiguous',
+		'rename-strict-unique-suppresses-ambiguity',
+		'rename-utf8-scalar-distance-exact',
+		'rename-invalid-policy-fails-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-api'

@@ -27,6 +27,96 @@ fn drift_limits() builds.BuildLimits {
 	}
 }
 
+fn drift_graph_limits() builds.BuildGraphLimits {
+	return builds.BuildGraphLimits{
+		max_targets:            32
+		max_edges:              128
+		max_inputs_per_target:  16
+		max_outputs_per_target: 16
+		max_flags_per_target:   16
+	}
+}
+
+fn drift_make_target(name string, deps []string, inputs []builds.BuildInput, gen_outs []string, gen_ins []string) builds.BuildTargetSpec {
+	return builds.BuildTargetSpec{
+		name:              name
+		version:           '0.1.0'
+		toolchain:         drift_pin()
+		mode:              .gc_none_prod
+		isolation:         .strict_hermetic
+		deps:              deps
+		inputs:            inputs
+		generated_outputs: gen_outs
+		generated_inputs:  gen_ins
+	}
+}
+
+fn drift_diamond_graph(d1 inspect.Digest, d2 inspect.Digest, d3 inspect.Digest) !builds.BuildGraph {
+	d_app := ['lib_b', 'lib_c']
+	gi_app := ['gen/schema.v']
+	in_iso := [
+		builds.BuildInput{
+			path:     'src/iso.v'
+			digest:   d3
+			byte_len: 10
+		},
+	]
+	d_c := ['core']
+	go_c := ['gen/schema.v']
+	d_b := ['core']
+	in_b := [
+		builds.BuildInput{
+			path:     'src/b.v'
+			digest:   d2
+			byte_len: 20
+		},
+	]
+	in_core := [
+		builds.BuildInput{
+			path:     'src/core.v'
+			digest:   d1
+			byte_len: 30
+		},
+	]
+	specs := [
+		drift_make_target('app', d_app, []builds.BuildInput{}, []string{}, gi_app),
+		drift_make_target('isolated', []string{}, in_iso, []string{}, []string{}),
+		drift_make_target('lib_c', d_c, []builds.BuildInput{}, go_c, []string{}),
+		drift_make_target('lib_b', d_b, in_b, []string{}, []string{}),
+		drift_make_target('core', []string{}, in_core, []string{}, []string{}),
+	]
+	defer {
+		unsafe {
+			(&array(&d_app)).free()
+			(&array(&gi_app)).free()
+			in_iso.free()
+			(&array(&d_c)).free()
+			(&array(&go_c)).free()
+			(&array(&d_b)).free()
+			in_b.free()
+			in_core.free()
+			specs.free()
+		}
+	}
+	return builds.new_build_graph(specs, drift_graph_limits())
+}
+
+fn reason_name(r builds.InvalidationReason) string {
+	return match r {
+		.unset { 'unset' }
+		.direct_target_change { 'direct_target_change' }
+		.input_changed { 'input_changed' }
+		.generated_input_changed { 'generated_input_changed' }
+		.transitive_dependent { 'transitive_dependent' }
+		.spec_changed { 'spec_changed' }
+		.dependency_changed { 'dependency_changed' }
+		.target_added { 'target_added' }
+		.toolchain_changed { 'toolchain_changed' }
+		.flags_changed { 'flags_changed' }
+		.unknown_input_conservative { 'unknown_input_conservative' }
+	}
+}
+
 fn run_builds_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	mut ok := true
@@ -416,6 +506,225 @@ fn run_builds_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'builds_inv_reverse_closure' {
+			mut g := drift_diamond_graph(d1, d2, d3)!
+			defer {
+				g.destroy()
+			}
+			chg := ['src/core.v']
+			defer {
+				unsafe { (&array(&chg)).free() }
+			}
+			mut plan := builds.plan_invalidation(&g, builds.InvalidationRequest{
+				changed_inputs:       chg
+				unknown_input_policy: .reject
+			})!
+			defer {
+				plan.destroy()
+			}
+			int_out = i64(plan.invalidated_count())
+			int_sec = i64(plan.unchanged_count())
+			bool_out = plan.is_full_rebuild()
+			bool_sec = !plan.contains('isolated')
+			t0 := plan.target_at(0)!
+			t1 := plan.target_at(1)!
+			t2 := plan.target_at(2)!
+			t3 := plan.target_at(3)!
+			text_out = '${t0}->${t1}->${t2}->${t3}'
+			observed_writes = ['builds_state']
+		}
+		'builds_inv_toolchain_change' {
+			mut g := drift_diamond_graph(d1, d2, d3)!
+			defer {
+				g.destroy()
+			}
+			mut plan := builds.plan_invalidation(&g, builds.InvalidationRequest{
+				toolchain_changed:    true
+				unknown_input_policy: .reject
+			})!
+			defer {
+				plan.destroy()
+			}
+			int_out = i64(plan.invalidated_count())
+			int_sec = i64(plan.unchanged_count())
+			bool_out = plan.is_full_rebuild()
+			e0 := plan.entry_at(0)!
+			text_out = reason_name(e0.reason).clone()
+			observed_writes = ['builds_state']
+		}
+		'builds_inv_removed_dep' {
+			db_old := ['a', 'helper']
+			db_new := ['a']
+			dc := ['b']
+			sp_old := [
+				drift_make_target('a', []string{}, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('helper', []string{}, []builds.BuildInput{}, []string{},
+					[]string{}),
+				drift_make_target('b', db_old, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('c', dc, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('other', []string{}, []builds.BuildInput{}, []string{},
+					[]string{}),
+			]
+			sp_new := [
+				drift_make_target('a', []string{}, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('helper', []string{}, []builds.BuildInput{}, []string{},
+					[]string{}),
+				drift_make_target('b', db_new, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('c', dc, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('other', []string{}, []builds.BuildInput{}, []string{},
+					[]string{}),
+			]
+			defer {
+				unsafe {
+					(&array(&db_old)).free()
+					(&array(&db_new)).free()
+					(&array(&dc)).free()
+					sp_old.free()
+					sp_new.free()
+				}
+			}
+			mut g_old := builds.new_build_graph(sp_old, drift_graph_limits())!
+			defer {
+				g_old.destroy()
+			}
+			mut g_new := builds.new_build_graph(sp_new, drift_graph_limits())!
+			defer {
+				g_new.destroy()
+			}
+			mut plan := builds.plan_invalidation_diff(&g_old, &g_new, []string{}, .reject)!
+			defer {
+				plan.destroy()
+			}
+			int_out = i64(plan.invalidated_count())
+			int_sec = i64(plan.unchanged_count())
+			t0 := plan.target_at(0)!
+			t1 := plan.target_at(1)!
+			text_out = '${t0}->${t1}'
+			e0 := plan.entry_at(0)!
+			bool_out = e0.reason == .dependency_changed
+			observed_writes = ['builds_state']
+		}
+		'builds_inv_generated_input' {
+			mut g := drift_diamond_graph(d1, d2, d3)!
+			defer {
+				g.destroy()
+			}
+			chg := ['gen/schema.v']
+			defer {
+				unsafe { (&array(&chg)).free() }
+			}
+			mut plan := builds.plan_invalidation(&g, builds.InvalidationRequest{
+				changed_inputs:       chg
+				unknown_input_policy: .reject
+			})!
+			defer {
+				plan.destroy()
+			}
+			int_out = i64(plan.invalidated_count())
+			int_sec = i64(plan.unchanged_count())
+			t0 := plan.target_at(0)!
+			t1 := plan.target_at(1)!
+			text_out = '${t0}->${t1}'
+			e1 := plan.entry_at(1)!
+			bool_out = e1.reason == .generated_input_changed
+			observed_writes = ['builds_state']
+		}
+		'builds_inv_unknown_conservative' {
+			mut g := drift_diamond_graph(d1, d2, d3)!
+			defer {
+				g.destroy()
+			}
+			chg := ['external/untracked.v']
+			defer {
+				unsafe { (&array(&chg)).free() }
+			}
+			mut plan := builds.plan_invalidation(&g, builds.InvalidationRequest{
+				changed_inputs:       chg
+				unknown_input_policy: .rebuild_all_conservative
+			})!
+			defer {
+				plan.destroy()
+			}
+			int_out = i64(plan.invalidated_count())
+			int_sec = i64(plan.unchanged_count())
+			bool_out = plan.is_full_rebuild()
+			e0 := plan.entry_at(0)!
+			text_out = reason_name(e0.reason).clone()
+			observed_writes = ['builds_state']
+		}
+		'builds_inv_unknown_reject' {
+			mut g := drift_diamond_graph(d1, d2, d3)!
+			defer {
+				g.destroy()
+			}
+			pre_targets := g.target_count()
+			pre_edges := g.edge_count()
+			chg := ['external/untracked.v']
+			defer {
+				unsafe { (&array(&chg)).free() }
+			}
+			if mut plan := builds.plan_invalidation(&g, builds.InvalidationRequest{
+				changed_inputs:       chg
+				unknown_input_policy: .reject
+			})
+			{
+				plan.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			assert g.target_count() == pre_targets && g.edge_count() == pre_edges
+		}
+		'builds_inv_graph_cycle' {
+			da := ['b']
+			db := ['a']
+			cyc := [
+				drift_make_target('a', da, []builds.BuildInput{}, []string{}, []string{}),
+				drift_make_target('b', db, []builds.BuildInput{}, []string{}, []string{}),
+			]
+			defer {
+				unsafe {
+					(&array(&da)).free()
+					(&array(&db)).free()
+					cyc.free()
+				}
+			}
+			if mut g := builds.new_build_graph(cyc, drift_graph_limits()) {
+				g.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'builds_inv_unknown_target' {
+			mut g := drift_diamond_graph(d1, d2, d3)!
+			defer {
+				g.destroy()
+			}
+			pre_targets := g.target_count()
+			pre_edges := g.edge_count()
+			chg := ['nonexistent']
+			defer {
+				unsafe { (&array(&chg)).free() }
+			}
+			if mut plan := builds.plan_invalidation(&g, builds.InvalidationRequest{
+				changed_targets:      chg
+				unknown_input_policy: .reject
+			})
+			{
+				plan.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			assert g.target_count() == pre_targets && g.edge_count() == pre_edges
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -481,6 +790,14 @@ fn test_inspect_builds_contract() ! {
 		'cache-crc32c-frame-corrupt-rejected-without-writes',
 		'cache-encode-undersized-buffer-atomic',
 		'plan-unset-mode-fails-closed',
+		'invalidation-reverse-closure-canonical-topo',
+		'invalidation-toolchain-change-rebuilds-all',
+		'invalidation-diff-removed-dependency-propagates',
+		'invalidation-generated-input-propagates',
+		'invalidation-unknown-input-conservative-rebuilds-all',
+		'invalidation-unknown-input-reject-fails-closed',
+		'invalidation-graph-cycle-fails-closed',
+		'invalidation-unknown-target-fails-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-builds'

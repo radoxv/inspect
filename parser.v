@@ -1457,15 +1457,35 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 				mut ret_option := false
 				mut ret_start := j
 				decl_line := dt.line
+				mut ret_paren_depth := 0
 				for j < toks.len && toks[j].kind != .lbrace
 					&& (toks[j].line == decl_line || !is_c) {
 					if is_c && toks[j].line != decl_line {
 						break
 					}
-					if toks[j].kind == .kw_fn || toks[j].kind == .kw_pub
-						|| toks[j].kind == .kw_struct || toks[j].kind == .kw_enum
-						|| toks[j].kind == .kw_interface || toks[j].kind == .kw_type
-						|| toks[j].kind == .kw_const {
+					if toks[j].kind == .lparen {
+						ret_paren_depth++
+						j++
+						continue
+					}
+					if toks[j].kind == .rparen && ret_paren_depth > 0 {
+						ret_paren_depth--
+						j++
+						continue
+					}
+					if toks[j].kind == .kw_fn {
+						is_fn_type := (ret_paren_depth > 0 || toks[j].line == decl_line)
+							&& toks.len - j >= 2 && toks[j + 1].kind == .lparen
+						if !is_fn_type {
+							break
+						}
+						j++
+						continue
+					}
+					if ret_paren_depth == 0
+						&& (toks[j].kind == .kw_pub || toks[j].kind == .kw_struct
+							|| toks[j].kind == .kw_enum || toks[j].kind == .kw_interface
+							|| toks[j].kind == .kw_type || toks[j].kind == .kw_const) {
 						break
 					}
 					j++

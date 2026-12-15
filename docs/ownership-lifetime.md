@@ -28,11 +28,11 @@ verified with **0 leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and
 | --- | --- |
 | `inspect` | `Project`, `EdgeList`, `CallGraph`, `ScanReport` |
 | `inspect.architecture` | `ModuleList`, `DependencyGraph`, `ArchReport`, `UnsafeAuditReport` |
-| `inspect.api` | `ApiSurface`, `ApiDiff`, `ApiCheckReport` |
+| `inspect.api` | `ApiSurface`, `ApiDiff`, `ApiCheckReport`, `RenameReport` |
 | `inspect.effects` | `EffectAuditReport` |
 | `inspect.lifetimes` | `LifetimeAuditReport` |
 | `inspect.generate` | `GenerateResult` (and returned `codec.schema.Schema`) |
-| `inspect.builds` | `BuildPlan`, `BuildCache`, `BuildArtifact` |
+| `inspect.builds` | `BuildPlan`, `BuildCache`, `BuildArtifact`, `BuildGraph`, `InvalidationPlan` |
 | `inspect.profile` | `ProfileData`, `BuildTarget`, `VectorizationReport`, `CodeSizeReport` |
 | `inspect.artifacts` | `Manifest`, `SbomDocument`, `Provenance` |
 | `inspect.spec` | `Model`, `ExploreReport` |

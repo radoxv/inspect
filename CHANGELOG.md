@@ -4,6 +4,33 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+## 0.2.0
+
+- **`inspect.builds` (`builds/invalidation.v`):** add incremental multi-target
+  build invalidation via `BuildGraph` (flat CSR reverse adjacency lists
+  `O(V + E)` and min-heap Kahn canonical topological ordering),
+  `plan_invalidation`, and `plan_invalidation_diff` covering reverse transitive
+  closures, source and generated input/output chains, removed/added
+  dependencies, toolchain/flag rebuilds, explicit fail-closed
+  `UnknownInputPolicy` (`.reject` vs `.rebuild_all_conservative`), additive
+  error codes `err_unknown_target` (`90611`) and `err_unknown_input` (`90612`),
+  and idempotent `-gc none` `destroy()`.
+- **`inspect.api` (`api/rename.v`):** add opt-in bounded-Levenshtein rename
+  suggestion post-pass (`bounded_levenshtein`, `suggest_renames`,
+  `RenamePolicy`, `RenameMatchPolicy`, `RenameReport`) with strict
+  `(module_name, kind, receiver_type, param_arity, return_arity)` bucket
+  pre-filtering, length-window binary search, reusable zero-alloc UTF-8 scalar
+  banded DP rows, canonical `(distance, module, kind, receiver, old_name, new_name)`
+  tie-breaking with explicit `.one_to_one_greedy` vs `.strict_unique_best`
+  ambiguity policies, honest epistemic predicate
+  `is_complete_rename_proof() == false`, and byte-for-byte invariance of
+  `diff_surfaces` / `ApiDiff`.
+- **CI, Release & Verification:** refresh pinned `v_deps` in
+  `.github/workflows/ci.yml`, enable `attach_drift_evidence: true` in
+  `.github/workflows/release.yml`, add independent differential-oracle law
+  suites for reverse closure / clean-build simulation and full Wagner-Fischer
+  DP matching, and expand DRIFT coverage to 11 contracts / 122 cases.
+
 ## 0.1.2
 
 - **`inspect.artifacts` (`artifacts/artifacts.v`):** fix `-gc none` memory leak in

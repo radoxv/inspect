@@ -109,11 +109,11 @@ leak-free under `-gc none` with `make lsan`).
 | :--- | :--- | :--- |
 | [Inspect](docs/modules/inspect.md) | `import inspect` | V lexer/AST IR, `Project`, `CallGraph`, `Finding`/`RuleSpec`, `scan`, SHA-256 `Digest`, `ToolchainPin` |
 | [Architecture](docs/modules/architecture.md) | `import inspect.architecture` | `DependencyGraph`, Tarjan SCC cycle checks, `ArchitectureRule`, `UnsafeAuditReport` |
-| [API](docs/modules/api.md) | `import inspect.api` | `ApiSurface`, `Signature`, `CostContract`, `ApiRule`, source/ABI `ApiDiff` |
+| [API](docs/modules/api.md) | `import inspect.api` | `ApiSurface`, `Signature`, `CostContract`, `ApiRule`, source/ABI `ApiDiff`, bounded-Levenshtein `RenameReport` |
 | [Effects](docs/modules/effects.md) | `import inspect.effects` | Conservative `EffectSet`, `CapabilityUse`, `UnknownEdge`, call-graph fixpoint audit |
 | [Lifetimes](docs/modules/lifetimes.md) | `import inspect.lifetimes` | Static `-gc none` and view/lease checks (`OwnershipRule`, `EscapeSite`, `ReleasePath`) |
 | [Generate](docs/modules/generate.md) | `import inspect.generate` | Provenance-stamped bindings (`memory.layout`), test skeletons, Markdown docs, `codec.schema` |
-| [Builds](docs/modules/builds.md) | `import inspect.builds` | Pinned `BuildSpec`, `BuildPlan`, flag/toolchain-keyed `BuildCache` |
+| [Builds](docs/modules/builds.md) | `import inspect.builds` | Pinned `BuildSpec`, `BuildPlan`, flag/toolchain-keyed `BuildCache`, incremental reverse-dep `BuildGraph` |
 | [Profile](docs/modules/profile.md) | `import inspect.profile` | PGO/LTO `ProfileData`, ISA `BuildTarget`, vector remarks, code-size reports |
 | [Artifacts](docs/modules/artifacts.md) | `import inspect.artifacts` | `Manifest`, SPDX/CycloneDX `SbomDocument`, subject-bound SLSA `Provenance` |
 | [Spec](docs/modules/spec.md) | `import inspect.spec` | Bounded state-space `Model`, safety/liveness checks, counterexamples, TLA+/Alloy export |
@@ -135,8 +135,8 @@ leak-free under `-gc none` with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (11 contracts / 108
-cases, all owner-approved).
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (11 contracts / 122
+cases).
 
 ```sh
 V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate

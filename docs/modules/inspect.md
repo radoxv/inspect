@@ -28,7 +28,7 @@ reused by every submodule.
 
 ## Public Types & Functions
 
-- `pub const version = '0.1.2'`
+- `pub const version = '0.2.0'`
 - `is_ascii_hex(s string, expected_len int) bool`
 - `Digest`: stack-allocated `[32]u8` FIPS 180-4 SHA-256 value type (`sha256_bytes(data []u8) Digest`, `digest_from_hex(hex string) !Digest`, `is_valid() bool`, `bytes() [32]u8`, `equal(other Digest) bool`, `format_hex_into(mut dst []u8) !int`, `hex() !string`).
 - `ToolchainPin { v_version, v_commit, c_compiler, target_os, target_arch }` with `validate() !` (checks 40 ASCII hex chars on `v_commit`).

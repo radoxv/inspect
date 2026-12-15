@@ -1,7 +1,7 @@
 Module {
 	name: 'inspect'
 	description: 'Explicit-policy static V analysis, dependency/API/effect/lifetime auditing, deterministic codegen, reproducible build/profile/artifact manifests, bounded model checking, and proof obligations for V'
-	version: '0.1.2'
+	version: '0.2.0'
 	license: 'MIT'
 	author: 'Lukasz Radkiewicz'
 	repo_url: 'https://github.com/radoxv/inspect'

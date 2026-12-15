@@ -182,7 +182,7 @@ then.error_code = "90611"
 then.category = "not_found"
 
 [approval]
-behavior_ref = "dr2b:3bdc0b939702"
+behavior_ref = "dr2b:c8bdeec3286f"
 assurance_ref = "dr2a:af157574ec15"
 by = "Lukasz Radkiewicz"
-at = 2026-12-11T19:55:51Z
+at = 2026-12-15T10:25:54Z

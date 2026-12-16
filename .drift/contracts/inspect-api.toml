@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "inspect-api"
-intent = "Verify inspect.api: single-AST ApiSurface extraction and deterministic surface_digest, reflexive ApiDiff, source-breaking vs ABI-breaking differentiation (struct field and enum variant reordering), versioned ApiRule enforcement, opt-in bounded-Levenshtein rename suggestions preserving ApiDiff, and fail-closed zero/unset inputs."
+intent = "Verify inspect.api: single-AST ApiSurface extraction and deterministic surface_digest, reflexive ApiDiff, source-breaking vs ABI-breaking differentiation (struct field and enum variant reordering), versioned ApiRule enforcement, opt-in bounded-Levenshtein rename suggestions preserving ApiDiff, opt-in bounded DiffCache memoization with exact parity and deterministic FIFO/LRU eviction, and fail-closed zero/unset inputs."
 
 [use]
 profile = "inspect-api@1"
@@ -167,6 +167,59 @@ writes = []
 when.operation = "api_rename_invalid_policy"
 then.ok = false
 then.error_code = "90201"
+then.category = "invalid_input"
+
+[cases.diff-cache-multi-version-exact-parity-and-hits]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_cache_parity_hits"
+then.ok = true
+then.error_code = ""
+then.status = "abi_breaking"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.diff-cache-fifo-vs-lru-eviction-deterministic]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_cache_eviction_order"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+
+[cases.diff-cache-isolates-strictness-and-toolchain-pin]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_cache_key_isolation"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.diff-cache-max-changes-fails-closed-no-partial-cache]
+at = ["unit"]
+writes = ["api_state"]
+when.operation = "api_diff_cache_max_changes"
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.bool_output = true
+
+[cases.diff-cache-invalid-config-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "api_diff_cache_invalid_config"
+then.ok = false
+then.error_code = "90201"
+then.category = "invalid_input"
+
+[cases.diff-cache-uninitialized-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "api_diff_cache_uninitialized"
+then.ok = false
+then.error_code = "90202"
 then.category = "invalid_input"
 
 [approval]

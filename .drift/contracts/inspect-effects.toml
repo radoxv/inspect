@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "inspect-effects"
-intent = "Verify inspect.effects: validated EffectSet bitmask lattice, conservative capability and unsafe/FFI detection, monotone transitive call-graph propagation, explicit UnknownEdge tagging for dynamic/indirect/FFI calls, policy violations, and is_sound_effect_system() == false."
+intent = "Verify inspect.effects: validated EffectSet bitmask lattice, conservative capability and unsafe/FFI detection, monotone transitive call-graph propagation (round-robin fixpoint budget preservation and opt-in O(V+E) Tarjan SCC condensation worklist), explicit UnknownEdge tagging for dynamic/indirect/FFI calls, policy violations, and is_sound_effect_system() == false."
 
 [use]
 profile = "inspect-api@1"
@@ -92,6 +92,51 @@ when.operation = "effects_audit_uninitialized"
 then.ok = false
 then.error_code = "90302"
 then.category = "invalid_input"
+
+[cases.scc-worklist-deep-chain-converges-in-one-pass]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_scc_deep_chain"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 100
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.scc-worklist-cyclic-clusters-match-round-robin]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_scc_cyclic_parity"
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.round-robin-budget-contract-preserved]
+at = ["unit"]
+writes = []
+when.operation = "effects_rr_budget_preserved"
+then.ok = false
+then.error_code = "90303"
+then.category = "limit_exceeded"
+
+[cases.scc-worklist-unset-propagation-mode-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "effects_scc_unset_mode"
+then.ok = false
+then.error_code = "90301"
+then.category = "invalid_input"
+
+[cases.scc-worklist-diagnostic-limit-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "effects_scc_diag_limit"
+then.ok = false
+then.error_code = "90303"
+then.category = "limit_exceeded"
 
 [approval]
 behavior_ref = "dr2b:c6d7f98558fe"

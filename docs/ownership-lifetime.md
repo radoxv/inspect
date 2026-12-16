@@ -28,7 +28,7 @@ verified with **0 leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and
 | --- | --- |
 | `inspect` | `Project`, `EdgeList`, `CallGraph`, `ScanReport` |
 | `inspect.architecture` | `ModuleList`, `DependencyGraph`, `ArchReport`, `UnsafeAuditReport` |
-| `inspect.api` | `ApiSurface`, `ApiDiff`, `ApiCheckReport`, `RenameReport` |
+| `inspect.api` | `ApiSurface`, `ApiDiff`, `DiffCache`, `ApiCheckReport`, `RenameReport` |
 | `inspect.effects` | `EffectAuditReport` |
 | `inspect.lifetimes` | `LifetimeAuditReport` |
 | `inspect.generate` | `GenerateResult` (and returned `codec.schema.Schema`) |
@@ -73,7 +73,11 @@ verified with **0 leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and
 
 - `BuildCache.put` validates artifact digest, size limits, policy, and capacity
   before inserting; rejected puts leave `len()`, `hits()`, `misses()`, and
-  stored entries unchanged.
+  stored entries unchanged. `api.diff_surfaces_cached` stages all cache updates
+  and commits only after the entire `ApiDiff` succeeds within `max_changes`, so
+  any rejection (invalid policy, uninitialized input, or `err_limit_exceeded`)
+  leaves `DiffCache` entries, surface index, eviction order, and counters
+  completely untouched.
 - `*_into` buffer writers (`Digest.format_hex_into`, `builds.encode_entry_into`)
   require `dst.len` (not merely `cap`) to hold the full output before writing
   any byte; undersized buffers return `err_buffer_too_small` with zero bytes

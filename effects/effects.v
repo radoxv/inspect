@@ -186,12 +186,23 @@ mut:
 	unknowns     []UnknownEdge
 	diagnostics  []EffectDiagnostic
 	iters        int
+	prop_mode    PropagationMode
+	sccs         int
+	wl_steps     int
 	initialized  bool
 }
 
-// audit runs conservative monotone effect propagation over paired proj and graph.
+// audit runs conservative monotone effect propagation over paired proj and graph
+// using the classic round-robin fixpoint engine bounded by policy.max_fixpoint_iters.
 // Rejects graph built from a different Project with err_project_mismatch.
 pub fn audit(proj &inspect.Project, graph &inspect.CallGraph, policy EffectPolicy) !EffectAuditReport {
+	return audit_with_propagation(proj, graph, policy, .round_robin_fixpoint)
+}
+
+// audit_with_propagation runs conservative monotone effect propagation over paired
+// proj and graph using the caller-selected PropagationMode (fail-closed on .unset).
+// Rejects graph built from a different Project with err_project_mismatch.
+pub fn audit_with_propagation(proj &inspect.Project, graph &inspect.CallGraph, policy EffectPolicy, prop_mode PropagationMode) !EffectAuditReport {
 	if !proj.is_valid() || !graph.is_valid() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized project or call graph')
 	}
@@ -199,6 +210,9 @@ pub fn audit(proj &inspect.Project, graph &inspect.CallGraph, policy EffectPolic
 		return errors.new_literal(err_project_mismatch, .conflict, 'call graph does not match project digest')
 	}
 	policy.validate()!
+	if prop_mode == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'unset propagation mode')
+	}
 
 	decl_count := proj.decl_count()
 	mut decl_to_fn := []int{len: decl_count, init: -1}
@@ -422,37 +436,52 @@ pub fn audit(proj &inspect.Project, graph &inspect.CallGraph, policy EffectPolic
 	}
 
 	// Monotone fixed-point propagation over resolved call edges.
-	for fn_idx in 0 .. n_fns {
-		trans_masks[fn_idx] = direct_masks[fn_idx]
-	}
 	mut iters := 0
-	for {
-		iters++
-		mut changed := false
-		for i in 0 .. edge_count {
-			edge := graph.edge_at(i)!
-			if edge.caller_decl_id < 0 || edge.caller_decl_id >= decl_to_fn.len {
-				continue
+	mut sccs := 0
+	mut wl_steps := 0
+	match prop_mode {
+		.round_robin_fixpoint {
+			for fn_idx in 0 .. n_fns {
+				trans_masks[fn_idx] = direct_masks[fn_idx]
 			}
-			if edge.callee_decl_id < 0 || edge.callee_decl_id >= decl_to_fn.len {
-				continue
-			}
-			u := decl_to_fn[edge.caller_decl_id]
-			v := decl_to_fn[edge.callee_decl_id]
-			if u < 0 || v < 0 {
-				continue
-			}
-			combined := trans_masks[u] | trans_masks[v]
-			if combined != trans_masks[u] {
-				trans_masks[u] = combined
-				changed = true
+			for {
+				iters++
+				mut changed := false
+				for i in 0 .. edge_count {
+					edge := graph.edge_at(i)!
+					if edge.caller_decl_id < 0 || edge.caller_decl_id >= decl_to_fn.len {
+						continue
+					}
+					if edge.callee_decl_id < 0 || edge.callee_decl_id >= decl_to_fn.len {
+						continue
+					}
+					u := decl_to_fn[edge.caller_decl_id]
+					v := decl_to_fn[edge.callee_decl_id]
+					if u < 0 || v < 0 {
+						continue
+					}
+					combined := trans_masks[u] | trans_masks[v]
+					if combined != trans_masks[u] {
+						trans_masks[u] = combined
+						changed = true
+					}
+				}
+				if !changed {
+					break
+				}
+				if iters >= policy.max_fixpoint_iters {
+					return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'fixpoint iteration limit exceeded')
+				}
 			}
 		}
-		if !changed {
-			break
+		.scc_worklist {
+			stats := propagate_scc_worklist(n_fns, decl_to_fn, direct_masks, graph, mut trans_masks)!
+			iters = 1
+			sccs = stats.scc_count
+			wl_steps = stats.worklist_steps
 		}
-		if iters >= policy.max_fixpoint_iters {
-			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'fixpoint iteration limit exceeded')
+		.unset {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'unset propagation mode')
 		}
 	}
 
@@ -500,6 +529,9 @@ pub fn audit(proj &inspect.Project, graph &inspect.CallGraph, policy EffectPolic
 		unknowns:     unknowns
 		diagnostics:  diagnostics
 		iters:        iters
+		prop_mode:    prop_mode
+		sccs:         sccs
+		wl_steps:     wl_steps
 		initialized:  true
 	}
 }
@@ -759,5 +791,8 @@ pub fn (mut r EffectAuditReport) destroy() {
 	free_unknowns(mut r.unknowns)
 	free_diagnostics(mut r.diagnostics)
 	r.iters = 0
+	r.prop_mode = .unset
+	r.sccs = 0
+	r.wl_steps = 0
 	r.initialized = false
 }

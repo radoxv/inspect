@@ -12,11 +12,11 @@ owner-approved DRIFT contract checks.
 | Docs & Quick Start compile | `make check-docs` | Enforces version parity, 11 module specs, link integrity, and Quick Start `-W -gc none -check` |
 | External consumer probe | `make ext-probe` | Compiles and runs an out-of-tree consumer importing all 11 modules under GC and `-gc none` ASan/LSan/UBSan |
 | Format & Vet | `make fmt`, `make vet` | Verifies canonical `v fmt` and zero `v vet` output across all `.v` files including `*_test.v` |
-| Native unit & law suites | `make test` | Runs all 13 `*_test.v` unit suites, 13 `*_laws_test.v` law/oracle suites (26 suites), and `examples/basic` |
-| Memory & UB sanitizers | `make lsan` | Runs all 26 `*_test.v` suites and `examples/basic` under `-gc none` + GCC ASan/LSan/UBSan (0 leaks) |
+| Native unit & law suites | `make test` | Runs all 15 `*_test.v` unit suites, 15 `*_laws_test.v` law/oracle suites (30 suites), and `examples/basic` |
+| Memory & UB sanitizers | `make lsan` | Runs all 30 `*_test.v` suites and `examples/basic` under `-gc none` + GCC ASan/LSan/UBSan (0 leaks) |
 | Static `-gc none` lint | `make lint` | Runs `vlint check-config` and full-tree `vlint --config vlint.toml .` (0 errors, 0 warnings) |
 | Bridge provenance | `make bridge-provenance` | Verifies SHA-256 digests of `tools/drift/bridges/drift_v` |
-| DRIFT validation & gate | `make drift-check`, `make drift-gate` | Validates 11 contracts / 122 cases, executes `tools/drift/tests/` under `-gc none`, and checks contract mutants |
+| DRIFT validation & gate | `make drift-check`, `make drift-gate` | Validates 11 contracts / 133 cases, executes `tools/drift/tests/` under `-gc none`, and checks contract mutants |
 | Cross-OS check | `v -os windows -check` / CI Windows job | Verifies Windows compile compatibility locally and native Windows test execution on GitHub Actions CI |
 
 ## Test Design Rules

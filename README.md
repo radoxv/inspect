@@ -109,8 +109,8 @@ leak-free under `-gc none` with `make lsan`).
 | :--- | :--- | :--- |
 | [Inspect](docs/modules/inspect.md) | `import inspect` | V lexer/AST IR, `Project`, `CallGraph`, `Finding`/`RuleSpec`, `scan`, SHA-256 `Digest`, `ToolchainPin` |
 | [Architecture](docs/modules/architecture.md) | `import inspect.architecture` | `DependencyGraph`, Tarjan SCC cycle checks, `ArchitectureRule`, `UnsafeAuditReport` |
-| [API](docs/modules/api.md) | `import inspect.api` | `ApiSurface`, `Signature`, `CostContract`, `ApiRule`, source/ABI `ApiDiff`, bounded-Levenshtein `RenameReport` |
-| [Effects](docs/modules/effects.md) | `import inspect.effects` | Conservative `EffectSet`, `CapabilityUse`, `UnknownEdge`, call-graph fixpoint audit |
+| [API](docs/modules/api.md) | `import inspect.api` | `ApiSurface`, `Signature`, `CostContract`, `ApiRule`, source/ABI `ApiDiff`, bounded `DiffCache`, bounded-Levenshtein `RenameReport` |
+| [Effects](docs/modules/effects.md) | `import inspect.effects` | Conservative `EffectSet`, `CapabilityUse`, `UnknownEdge`, round-robin & Tarjan SCC worklist call-graph audit |
 | [Lifetimes](docs/modules/lifetimes.md) | `import inspect.lifetimes` | Static `-gc none` and view/lease checks (`OwnershipRule`, `EscapeSite`, `ReleasePath`) |
 | [Generate](docs/modules/generate.md) | `import inspect.generate` | Provenance-stamped bindings (`memory.layout`), test skeletons, Markdown docs, `codec.schema` |
 | [Builds](docs/modules/builds.md) | `import inspect.builds` | Pinned `BuildSpec`, `BuildPlan`, flag/toolchain-keyed `BuildCache`, incremental reverse-dep `BuildGraph` |
@@ -135,7 +135,7 @@ leak-free under `-gc none` with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (11 contracts / 122
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (11 contracts / 133
 cases).
 
 ```sh

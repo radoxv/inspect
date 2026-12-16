@@ -223,7 +223,7 @@ then.error_code = "90202"
 then.category = "invalid_input"
 
 [approval]
-behavior_ref = "dr2b:ebb1da94d0b4"
+behavior_ref = "dr2b:e52616c186da"
 assurance_ref = "dr2a:414830b8fd10"
 by = "Lukasz Radkiewicz"
-at = 2026-12-15T10:25:54Z
+at = 2026-12-16T15:06:38Z

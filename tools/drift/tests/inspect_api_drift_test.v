@@ -654,6 +654,404 @@ fn run_api_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'api_diff_cache_parity_hits' {
+			v1_src := 'module demo\n\npub struct Packet {\npub:\n\ta u8\n\tb u64\n}\n\npub fn stable(x int) int {\n\treturn x\n}\n'
+			v2_src := 'module demo\n\npub struct Packet {\npub:\n\tb u64\n\ta u8\n}\n\npub fn stable(x int) int {\n\treturn x\n}\n'
+			v3_src := 'module demo\n\npub struct Packet {\npub:\n\tb u64\n\ta u8\n}\n\npub fn stable(x int) int {\n\treturn x\n}\n\npub fn extra() {}\n'
+			mut p1 := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'd.v'
+					content: v1_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p1.destroy()
+			}
+			mut p2 := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'd.v'
+					content: v2_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p2.destroy()
+			}
+			mut p3 := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'd.v'
+					content: v3_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p3.destroy()
+			}
+			mut s1 := api.extract_surface(&p1, api_drift_limits())!
+			defer {
+				s1.destroy()
+			}
+			mut s2 := api.extract_surface(&p2, api_drift_limits())!
+			defer {
+				s2.destroy()
+			}
+			mut s3 := api.extract_surface(&p3, api_drift_limits())!
+			defer {
+				s3.destroy()
+			}
+			pol := api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 32
+			}
+			mut cache := api.new_diff_cache(api.DiffCacheConfig{
+				max_entries:     32
+				eviction_policy: .lru
+			})!
+			defer {
+				cache.destroy()
+			}
+			mut r12 := api.diff_surfaces(&s1, &s2, pol)!
+			defer {
+				r12.destroy()
+			}
+			mut c12 := api.diff_surfaces_cached(&s1, &s2, pol, mut cache)!
+			defer {
+				c12.destroy()
+			}
+			mut r13 := api.diff_surfaces(&s1, &s3, pol)!
+			defer {
+				r13.destroy()
+			}
+			mut c13 := api.diff_surfaces_cached(&s1, &s3, pol, mut cache)!
+			defer {
+				c13.destroy()
+			}
+			mut same := r12.overall_compat() == c12.overall_compat()
+				&& r12.is_source_compatible() == c12.is_source_compatible()
+				&& r12.is_abi_compatible() == c12.is_abi_compatible()
+				&& r12.change_count() == c12.change_count()
+				&& r13.overall_compat() == c13.overall_compat()
+				&& r13.is_source_compatible() == c13.is_source_compatible()
+				&& r13.is_abi_compatible() == c13.is_abi_compatible()
+				&& r13.change_count() == c13.change_count()
+			if same {
+				for idx in 0 .. r13.change_count() {
+					a := r13.change_at(idx)!
+					b := c13.change_at(idx)!
+					if a.kind != b.kind || a.compat != b.compat || a.symbol_name != b.symbol_name
+						|| a.detail != b.detail {
+						same = false
+						break
+					}
+				}
+			}
+			status = compat_name(c13.overall_compat())
+			bool_out = same
+			bool_sec = cache.hits() == 2
+			observed_writes = ['api_state']
+		}
+		'api_diff_cache_eviction_order' {
+			mut pa := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'a.v'
+					content: 'module m\npub fn a(x int) int { return x }\n'
+				},
+			], api_drift_source_limits())!
+			defer {
+				pa.destroy()
+			}
+			mut pb := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'b.v'
+					content: 'module m\npub fn b(x int) int { return x }\n'
+				},
+			], api_drift_source_limits())!
+			defer {
+				pb.destroy()
+			}
+			mut pc := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'c.v'
+					content: 'module m\npub fn c(x int) int { return x }\n'
+				},
+			], api_drift_source_limits())!
+			defer {
+				pc.destroy()
+			}
+			mut sa := api.extract_surface(&pa, api_drift_limits())!
+			defer {
+				sa.destroy()
+			}
+			mut sb := api.extract_surface(&pb, api_drift_limits())!
+			defer {
+				sb.destroy()
+			}
+			mut sc := api.extract_surface(&pc, api_drift_limits())!
+			defer {
+				sc.destroy()
+			}
+			pol := api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 16
+			}
+			mut fifo := api.new_diff_cache(api.DiffCacheConfig{
+				max_entries:     2
+				eviction_policy: .fifo
+			})!
+			defer {
+				fifo.destroy()
+			}
+			mut d1 := api.diff_surfaces_cached(&sa, &sa, pol, mut fifo)!
+			d1.destroy()
+			mut d2 := api.diff_surfaces_cached(&sb, &sb, pol, mut fifo)!
+			d2.destroy()
+			mut d3 := api.diff_surfaces_cached(&sa, &sa, pol, mut fifo)!
+			d3.destroy()
+			mut d4 := api.diff_surfaces_cached(&sc, &sc, pol, mut fifo)!
+			d4.destroy()
+			fifo_ev := fifo.evictions()
+			fifo_m0 := fifo.misses()
+			mut d5 := api.diff_surfaces_cached(&sa, &sa, pol, mut fifo)!
+			d5.destroy()
+			fifo_evicted_a := fifo.misses() == fifo_m0 + 1
+
+			mut lru := api.new_diff_cache(api.DiffCacheConfig{
+				max_entries:     2
+				eviction_policy: .lru
+			})!
+			defer {
+				lru.destroy()
+			}
+			mut l1 := api.diff_surfaces_cached(&sa, &sa, pol, mut lru)!
+			l1.destroy()
+			mut l2 := api.diff_surfaces_cached(&sb, &sb, pol, mut lru)!
+			l2.destroy()
+			mut l3 := api.diff_surfaces_cached(&sa, &sa, pol, mut lru)!
+			l3.destroy()
+			mut l4 := api.diff_surfaces_cached(&sc, &sc, pol, mut lru)!
+			l4.destroy()
+			lru_ev := lru.evictions()
+			lru_h0 := lru.hits()
+			mut l5 := api.diff_surfaces_cached(&sa, &sa, pol, mut lru)!
+			l5.destroy()
+			lru_kept_a := lru.hits() == lru_h0 + 1
+
+			int_out = i64(fifo_ev + lru_ev)
+			bool_out = fifo_evicted_a && lru_kept_a
+			observed_writes = ['api_state']
+		}
+		'api_diff_cache_key_isolation' {
+			old_src := 'module demo\npub struct Packet {\npub:\n\ta u8\n\tb u64\n}\n'
+			new_src := 'module demo\npub struct Packet {\npub:\n\tb u64\n\ta u8\n}\n'
+			pin_alt := inspect.ToolchainPin{
+				v_version:   '0.5.3'
+				v_commit:    'c53fad0000000000000000000000000000000001'
+				c_compiler:  'clang'
+				target_os:   'darwin'
+				target_arch: 'arm64'
+			}
+			mut p_o1 := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'p.v'
+					content: old_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_o1.destroy()
+			}
+			mut p_n1 := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'p.v'
+					content: new_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_n1.destroy()
+			}
+			mut p_o2 := inspect.parse_project(pin_alt, [
+				inspect.SourceInput{
+					path:    'p.v'
+					content: old_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_o2.destroy()
+			}
+			mut p_n2 := inspect.parse_project(pin_alt, [
+				inspect.SourceInput{
+					path:    'p.v'
+					content: new_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_n2.destroy()
+			}
+			mut s_o1 := api.extract_surface(&p_o1, api_drift_limits())!
+			defer {
+				s_o1.destroy()
+			}
+			mut s_n1 := api.extract_surface(&p_n1, api_drift_limits())!
+			defer {
+				s_n1.destroy()
+			}
+			mut s_o2 := api.extract_surface(&p_o2, api_drift_limits())!
+			defer {
+				s_o2.destroy()
+			}
+			mut s_n2 := api.extract_surface(&p_n2, api_drift_limits())!
+			defer {
+				s_n2.destroy()
+			}
+			mut cache := api.new_diff_cache(api.DiffCacheConfig{
+				max_entries:     16
+				eviction_policy: .lru
+			})!
+			defer {
+				cache.destroy()
+			}
+			pol_src := api.DiffPolicy{
+				strictness:  .source_only
+				max_changes: 16
+			}
+			pol_abi := api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 16
+			}
+			mut d_src := api.diff_surfaces_cached(&s_o1, &s_n1, pol_src, mut cache)!
+			defer {
+				d_src.destroy()
+			}
+			mut d_abi := api.diff_surfaces_cached(&s_o1, &s_n1, pol_abi, mut cache)!
+			defer {
+				d_abi.destroy()
+			}
+			m_before_alt := cache.misses()
+			mut d_alt := api.diff_surfaces_cached(&s_o2, &s_n2, pol_abi, mut cache)!
+			defer {
+				d_alt.destroy()
+			}
+			bool_out = !d_src.abi_checked() && d_abi.abi_checked()
+				&& d_abi.overall_compat() == .abi_breaking
+			bool_sec = cache.misses() == m_before_alt + 1
+				&& d_alt.overall_compat() == .abi_breaking
+			observed_writes = ['api_state']
+		}
+		'api_diff_cache_max_changes' {
+			old_src := 'module demo\npub struct Packet {\npub:\n\ta u8\n\tb u64\n}\npub fn calc(a int, b int) int { return a + b }\n'
+			new_src := 'module demo\npub struct Packet {\npub:\n\tb u64\n\ta u8\n}\npub fn calc(a i64, b f64) u64 { return 0 }\n'
+			mut p_old := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'd.v'
+					content: old_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_old.destroy()
+			}
+			mut p_new := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'd.v'
+					content: new_src
+				},
+			], api_drift_source_limits())!
+			defer {
+				p_new.destroy()
+			}
+			mut s_old := api.extract_surface(&p_old, api_drift_limits())!
+			defer {
+				s_old.destroy()
+			}
+			mut s_new := api.extract_surface(&p_new, api_drift_limits())!
+			defer {
+				s_new.destroy()
+			}
+			mut cache := api.new_diff_cache(api.DiffCacheConfig{
+				max_entries:     16
+				eviction_policy: .lru
+			})!
+			defer {
+				cache.destroy()
+			}
+			mut tight_miss_rejected := false
+			if mut d_t1 := api.diff_surfaces_cached(&s_old, &s_new, api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 1
+			}, mut cache)
+			{
+				d_t1.destroy()
+			} else {
+				tight_miss_rejected = errors.code_of(err) == api.err_limit_exceeded
+					&& cache.len() == 0 && cache.hits() == 0 && cache.misses() == 0
+				errors.destroy_error(err)
+			}
+			mut d_full := api.diff_surfaces_cached(&s_old, &s_new, api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 32
+			}, mut cache)!
+			defer {
+				d_full.destroy()
+			}
+			warm_hits := cache.hits()
+			warm_misses := cache.misses()
+			warm_len := cache.len()
+			mut tight_hit_rejected := false
+			if mut d_t2 := api.diff_surfaces_cached(&s_old, &s_new, api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 2
+			}, mut cache)
+			{
+				d_t2.destroy()
+			} else {
+				tight_hit_rejected = errors.code_of(err) == api.err_limit_exceeded
+					&& cache.len() == warm_len && cache.hits() == warm_hits
+					&& cache.misses() == warm_misses
+				errors.destroy_error(err)
+			}
+			int_out = i64(d_full.change_count())
+			bool_out = tight_miss_rejected && tight_hit_rejected
+			observed_writes = ['api_state']
+		}
+		'api_diff_cache_invalid_config' {
+			if mut c := api.new_diff_cache(api.DiffCacheConfig{
+				max_entries:     16
+				eviction_policy: .unset
+			})
+			{
+				c.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'api_diff_cache_uninitialized' {
+			src := 'module demo\npub fn add(a int, b int) int { return a + b }\n'
+			mut proj := inspect.parse_project(api_drift_pin(), [
+				inspect.SourceInput{
+					path:    'demo.v'
+					content: src
+				},
+			], api_drift_source_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut surf := api.extract_surface(&proj, api_drift_limits())!
+			defer {
+				surf.destroy()
+			}
+			mut zero_cache := api.DiffCache{}
+			if mut d := api.diff_surfaces_cached(&surf, &surf, api.DiffPolicy{
+				strictness:  .source_and_abi
+				max_changes: 16
+			}, mut zero_cache)
+			{
+				d.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -717,6 +1115,12 @@ fn test_inspect_api_contract() ! {
 		'rename-strict-unique-suppresses-ambiguity',
 		'rename-utf8-scalar-distance-exact',
 		'rename-invalid-policy-fails-closed',
+		'diff-cache-multi-version-exact-parity-and-hits',
+		'diff-cache-fifo-vs-lru-eviction-deterministic',
+		'diff-cache-isolates-strictness-and-toolchain-pin',
+		'diff-cache-max-changes-fails-closed-no-partial-cache',
+		'diff-cache-invalid-config-fails-closed',
+		'diff-cache-uninitialized-fails-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-api'

@@ -29,6 +29,30 @@ fn drift_limits() inspect.SourceLimits {
 	}
 }
 
+fn drift_chain_src(n int) string {
+	mut buf := []u8{cap: n * 48 + 32}
+	unsafe { buf.flags.set(.noslices) }
+	hdr := 'module chain\n\n'
+	for i in 0 .. hdr.len {
+		buf << hdr[i]
+	}
+	for i in 0 .. n - 1 {
+		s := 'fn f_${i}() {\n\tf_${i + 1}()\n}\n'
+		for k in 0 .. s.len {
+			buf << s[k]
+		}
+		unsafe { s.free() }
+	}
+	tail := 'fn f_${n - 1}() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
+	for k in 0 .. tail.len {
+		buf << tail[k]
+	}
+	unsafe { tail.free() }
+	res := buf.bytestr()
+	unsafe { buf.free() }
+	return res
+}
+
 fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	mut ok := true
@@ -277,6 +301,215 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'effects_scc_deep_chain' {
+			n := 100
+			src := drift_chain_src(n)
+			defer {
+				unsafe { src.free() }
+			}
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'chain.v'
+					content: src
+				},
+			], inspect.SourceLimits{
+				max_files:      8
+				max_file_bytes: 1048576
+				max_tokens:     16384
+				max_decls:      512
+				max_calls:      1024
+				max_imports:    64
+				max_body_facts: 1024
+				max_findings:   512
+			})!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			mut rep_scc := effects.audit_with_propagation(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 1
+				max_diagnostics:    256
+				forbid_effects:     effects.effect_none
+			}, .scc_worklist)!
+			defer {
+				rep_scc.destroy()
+			}
+			mut rep_rr := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 256
+				max_diagnostics:    256
+				forbid_effects:     effects.effect_none
+			})!
+			defer {
+				rep_rr.destroy()
+			}
+			mut parity := rep_scc.function_count() == n && rep_rr.function_count() == n
+			if parity {
+				for idx in 0 .. n {
+					fs := rep_scc.function_at(idx)!
+					fr := rep_rr.function_at(idx)!
+					if fs.transitive.bits() != fr.transitive.bits()
+						|| !fs.transitive.has(.unsafe_fx) {
+						parity = false
+						break
+					}
+				}
+			}
+			int_out = i64(rep_scc.fixpoint_iterations())
+			int_sec = i64(rep_scc.scc_count())
+			bool_out = parity
+			bool_sec = rep_scc.is_sound_effect_system()
+			observed_writes = ['effects_state']
+		}
+		'effects_scc_cyclic_parity' {
+			src := 'module cyc\n\ninterface Runner {\n\trun()\n}\n\nfn a1(r Runner) {\n\ta2(r)\n}\n\nfn a2(r Runner) {\n\ta1(r)\n\tb1(r)\n}\n\nfn b1(r Runner) {\n\tb2(r)\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n\nfn b2(r Runner) {\n\tb1(r)\n\tr.run()\n}\n\nfn p1() {\n\tp2()\n}\n\nfn p2() {\n\tp1()\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'cyc.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			pol := effects.EffectPolicy{
+				mode:               .enforce_forbid_mask
+				unknown_policy:     .treat_as_violation
+				max_fixpoint_iters: 64
+				max_diagnostics:    64
+				forbid_effects:     effects.effect_unsafe
+			}
+			mut rep_rr := effects.audit(&proj, &cg, pol)!
+			defer {
+				rep_rr.destroy()
+			}
+			mut rep_scc := effects.audit_with_propagation(&proj, &cg, pol, .scc_worklist)!
+			defer {
+				rep_scc.destroy()
+			}
+			mut parity := rep_rr.function_count() == rep_scc.function_count()
+				&& rep_rr.unknown_edge_count() == rep_scc.unknown_edge_count()
+				&& rep_rr.diagnostic_count() == rep_scc.diagnostic_count()
+				&& rep_rr.passed() == rep_scc.passed()
+			if parity {
+				for idx in 0 .. rep_rr.function_count() {
+					fr := rep_rr.function_at(idx)!
+					fs := rep_scc.function_at(idx)!
+					if fr.decl_id != fs.decl_id || fr.direct.bits() != fs.direct.bits()
+						|| fr.transitive.bits() != fs.transitive.bits()
+						|| fr.has_unknown_edge != fs.has_unknown_edge {
+						parity = false
+						break
+					}
+				}
+			}
+			int_out = i64(rep_scc.scc_count())
+			bool_out = parity
+			bool_sec = rep_scc.is_sound_effect_system()
+			observed_writes = ['effects_state']
+		}
+		'effects_rr_budget_preserved' {
+			src := 'module lim\n\nfn a() {\n\tb()\n}\n\nfn b() {\n\tc()\n}\n\nfn c() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'lim.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			if mut r := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 1
+				max_diagnostics:    16
+				forbid_effects:     effects.effect_none
+			})
+			{
+				r.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_scc_unset_mode' {
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'u.v'
+					content: 'module u\nfn f() {}\n'
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			if mut r := effects.audit_with_propagation(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 16
+				max_diagnostics:    16
+				forbid_effects:     effects.effect_none
+			}, .unset)
+			{
+				r.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_scc_diag_limit' {
+			src := 'module lim\n\nfn a() {\n\tb()\n}\n\nfn b() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{
+					path:    'lim.v'
+					content: src
+				},
+			], drift_limits())!
+			defer {
+				proj.destroy()
+			}
+			mut cg := inspect.build_call_graph(&proj)!
+			defer {
+				cg.destroy()
+			}
+			if mut r := effects.audit_with_propagation(&proj, &cg, effects.EffectPolicy{
+				mode:               .enforce_forbid_mask
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 16
+				max_diagnostics:    1
+				forbid_effects:     effects.effect_unsafe
+			}, .scc_worklist)
+			{
+				r.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -338,6 +571,11 @@ fn test_inspect_effects_contract() ! {
 		'mismatched-callgraph-project-digest-fails-closed',
 		'unset-effect-mode-fails-closed',
 		'uninitialized-project-fails-closed',
+		'scc-worklist-deep-chain-converges-in-one-pass',
+		'scc-worklist-cyclic-clusters-match-round-robin',
+		'round-robin-budget-contract-preserved',
+		'scc-worklist-unset-propagation-mode-fails-closed',
+		'scc-worklist-diagnostic-limit-fails-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-effects'

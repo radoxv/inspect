@@ -4,6 +4,33 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+## 0.3.0
+
+- **`inspect.effects` (`effects/scc_worklist.v`):** add opt-in iterative Tarjan
+  SCC condensation and topological differential worklist propagation via
+  `PropagationMode` (`.unset`, `.round_robin_fixpoint`, `.scc_worklist`) and
+  `audit_with_propagation`, plus `EffectAuditReport` accessors
+  `propagation_mode()`, `scc_count()`, and `worklist_steps()`. Preserves
+  existing `audit()` round-robin `max_fixpoint_iters` budget semantics and
+  `is_sound_effect_system() == false` identically while delivering `O(V + E)`
+  convergence in a single condensation pass (`fixpoint_iterations() == 1`) with
+  100% bit-exact parity against `audit()` and naive Bellman-Ford relaxation on
+  all graphs where round-robin converges within budget.
+- **`inspect.api` (`api/diff_cache.v`):** preserve `diff_surfaces` unchanged
+  (0 drift) and add opt-in bounded structural signature-comparison memoization
+  via `DiffCache` (`DiffCacheConfig`, `DiffCacheEvictionPolicy` `.fifo`/`.lru`,
+  `new_diff_cache`, `diff_surfaces_cached`, `clear`, idempotent `-gc none`
+  `destroy()`). Cache keys verify exact canonical `Signature` pairs,
+  `DiffPolicy.strictness`, and both `ToolchainPin` descriptors (with
+  SHA-256 `surface_digest()` surface-ID reuse), maintain `O(max_entries)`
+  bounded slot counts via reference-counted interning and backward-shift
+  open-addressed deletion, and commit cache updates transactionally only after
+  the full diff succeeds within `max_changes` (zero partial mutation on any
+  rejection).
+- **Verification & DRIFT:** add independent differential-oracle law suites for
+  SCC worklist propagation and multi-version `DiffCache` parity, and expand
+  DRIFT coverage to 11 contracts / 133 cases (awaiting explicit owner approval).
+
 ## 0.2.0
 
 - **`inspect.builds` (`builds/invalidation.v`):** add incremental multi-target

@@ -139,7 +139,7 @@ then.error_code = "90303"
 then.category = "limit_exceeded"
 
 [approval]
-behavior_ref = "dr2b:c6d7f98558fe"
+behavior_ref = "dr2b:c865d26a8b1c"
 assurance_ref = "dr2a:ce987d6a3dd3"
 by = "Lukasz Radkiewicz"
-at = 2026-12-11T19:55:51Z
+at = 2026-12-16T15:06:38Z

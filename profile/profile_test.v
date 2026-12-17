@@ -596,3 +596,211 @@ fn test_parse_vector_remarks_function_name() ! {
 	assert rep.remark_at(1)!.function_name == 'dot_prod'
 	assert rep.remark_at(2)!.function_name == 'scale_arr'
 }
+
+fn test_collect_profile_canonicalizes_negative_zero_and_compound_isa_flags() ! {
+	mut plan := make_test_plan()!
+	defer {
+		plan.destroy()
+	}
+	env := bench.capture_environment(bench.EnvironmentConfig{
+		os_label:        'linux'
+		toolchain_label: 'v-0.5.3'
+		memory_mode:     bench.compiled_memory_mode()
+		build_profile:   .release_prod
+		clock_kind:      .manual_virtual
+		machine_tag:     'unit-node'
+	})!
+	w_digest := make_digest(21)
+	wl := WorkloadSpec{
+		name:                    'zero_p50'
+		workload_digest:         w_digest
+		sample_count:            4
+		env:                     env
+		representative_attested: true
+	}
+	mut p_pos := collect_profile(&plan, wl, .baseline_o2, analysis.DistributionSummary{
+		valid: true
+		count: 4
+		p50:   0.0
+	})!
+	defer {
+		p_pos.destroy()
+	}
+	mut p_neg := collect_profile(&plan, wl, .baseline_o2, analysis.DistributionSummary{
+		valid: true
+		count: 4
+		p50:   math.copysign(0.0, -1.0)
+	})!
+	defer {
+		p_neg.destroy()
+	}
+	assert p_pos.digest().equal(p_neg.digest())
+	assert math.f64_bits(p_neg.p50_ns()) == u64(0)
+
+	baseline_host := cpu.synthetic_features(.amd64, 0, false, false)
+	for bad_flag in [' -mavx2', '-O3 -mavx2', '-O2 /arch:AVX2', '-O2 -arch:AVX2', '/clang:-mavx2',
+		'-Wa,-mavx2', '-Xclang -target-feature -Xclang +avx2', '-march=armv8-a', '-m32', '\t-msse4.2'] {
+		bad_flags := [bad_flag]
+		bad_cands := [
+			TargetSpec{
+				name:              'scalar_bad'
+				arch:              .amd64
+				required_features: 0
+				priority:          1
+				opt_mode:          .baseline_o2
+				cflags:            bad_flags
+			},
+		]
+		if mut t := select_target(&plan, baseline_host, bad_cands, .require_scalar_fallback) {
+			t.destroy()
+			unsafe {
+				bad_cands.free()
+				(&array(&bad_flags)).free()
+			}
+			assert false
+		} else {
+			assert errors.code_of(err) == err_non_portable_flag
+			errors.destroy_error(err)
+		}
+		unsafe {
+			bad_cands.free()
+			(&array(&bad_flags)).free()
+		}
+	}
+
+	// Hyphen-prefixed -arch:native must be rejected even on specialized candidates.
+	nat_dash := ['-arch:native']
+	nat_dash_cands := [
+		TargetSpec{
+			name:              'scalar_ok'
+			arch:              .amd64
+			required_features: 0
+			priority:          1
+			opt_mode:          .baseline_o2
+			cflags:            []string{}
+		},
+		TargetSpec{
+			name:              'spec_bad'
+			arch:              .amd64
+			required_features: cpu.feature_bit(.avx2)
+			priority:          10
+			opt_mode:          .pgo_use
+			cflags:            nat_dash
+		},
+	]
+	if mut t_nd := select_target(&plan, baseline_host, nat_dash_cands, .require_scalar_fallback) {
+		t_nd.destroy()
+		unsafe {
+			nat_dash_cands.free()
+			(&array(&nat_dash)).free()
+		}
+		assert false
+	} else {
+		assert errors.code_of(err) == err_non_portable_flag
+		errors.destroy_error(err)
+	}
+	unsafe {
+		nat_dash_cands.free()
+		(&array(&nat_dash)).free()
+	}
+
+	// Architecture-specific baseline allowlist permits -march=armv8-a on arm64 scalar fallback.
+	arm64_host := cpu.synthetic_features(.arm64, 0, false, false)
+	arm_flags := ['-O2', '-march=armv8-a']
+	arm_cands := [
+		TargetSpec{
+			name:              'arm_scalar'
+			arch:              .arm64
+			required_features: 0
+			priority:          1
+			opt_mode:          .baseline_o2
+			cflags:            arm_flags
+		},
+	]
+	defer {
+		unsafe {
+			arm_cands.free()
+			(&array(&arm_flags)).free()
+		}
+	}
+	mut t_arm := select_target(&plan, arm64_host, arm_cands, .require_scalar_fallback)!
+	defer {
+		t_arm.destroy()
+	}
+	assert t_arm.used_fallback() && t_arm.arch() == .arm64
+
+	// Architecture-specific baseline allowlist permits -m32 on .x86 and rejects -m64 on .x86.
+	x86_host := cpu.synthetic_features(.x86, 0, false, false)
+	x86_ok_flags := ['-O2', '-m32']
+	x86_ok_cands := [
+		TargetSpec{
+			name:              'x86_scalar'
+			arch:              .x86
+			required_features: 0
+			priority:          1
+			opt_mode:          .baseline_o2
+			cflags:            x86_ok_flags
+		},
+	]
+	defer {
+		unsafe {
+			x86_ok_cands.free()
+			(&array(&x86_ok_flags)).free()
+		}
+	}
+	mut t_x86 := select_target(&plan, x86_host, x86_ok_cands, .require_scalar_fallback)!
+	defer {
+		t_x86.destroy()
+	}
+	assert t_x86.used_fallback() && t_x86.arch() == .x86
+
+	x86_bad_flags := ['-m64']
+	x86_bad_cands := [
+		TargetSpec{
+			name:              'x86_bad'
+			arch:              .x86
+			required_features: 0
+			priority:          1
+			opt_mode:          .baseline_o2
+			cflags:            x86_bad_flags
+		},
+	]
+	if mut t_xb := select_target(&plan, x86_host, x86_bad_cands, .require_scalar_fallback) {
+		t_xb.destroy()
+		unsafe {
+			x86_bad_cands.free()
+			(&array(&x86_bad_flags)).free()
+		}
+		assert false
+	} else {
+		assert errors.code_of(err) == err_non_portable_flag
+		errors.destroy_error(err)
+	}
+	unsafe {
+		x86_bad_cands.free()
+		(&array(&x86_bad_flags)).free()
+	}
+
+	ok_flags := [' -m64 ', '-O2 -mtune=generic']
+	ok_cands := [
+		TargetSpec{
+			name:              'scalar_ok'
+			arch:              .amd64
+			required_features: 0
+			priority:          1
+			opt_mode:          .baseline_o2
+			cflags:            ok_flags
+		},
+	]
+	defer {
+		unsafe {
+			ok_cands.free()
+			(&array(&ok_flags)).free()
+		}
+	}
+	mut t_ok := select_target(&plan, baseline_host, ok_cands, .require_scalar_fallback)!
+	defer {
+		t_ok.destroy()
+	}
+	assert t_ok.used_fallback()
+}

@@ -541,3 +541,287 @@ fn test_generate_schema_bytes_field_extraction() {
 	assert f1.id == 2 && f1.name == 'payload' && f1.kind == .bytes_t
 	assert f2.id == 3 && f2.name == 'tag' && f2.kind == .u32_t
 }
+
+fn test_generate_bindings_sanitizes_comments_digits_and_rejects_field_collisions() {
+	ver := schema.SchemaVersion{
+		major: 1
+		minor: 0
+		patch: 0
+	}
+	slim := schema.SchemaLimits{
+		max_fields:     16
+		max_name_bytes: 64
+	}
+
+	// 1) Comment breakout '*/' in schema name + digit-leading struct & field names
+	mut tricky_fields := [
+		schema.FieldSpec{
+			id:          1
+			name:        '1field'
+			kind:        .u32_t
+			requirement: .required
+		},
+	]
+	defer {
+		unsafe { tricky_fields.free() }
+	}
+	mut s_tricky := schema.new_schema('1Point*/int bad;/*', ver, tricky_fields, slim) or {
+		assert false
+		return
+	}
+	defer {
+		s_tricky.destroy()
+	}
+	mut c_res := generate_bindings(&s_tricky, .c_header, sample_gen_limits()) or {
+		assert false
+		return
+	}
+	defer {
+		c_res.destroy()
+	}
+	cf := c_res.file_at(0) or {
+		assert false
+		return
+	}
+	assert !str_contains(cf.content, '*/int bad;/*')
+	assert str_contains(cf.content, 'typedef struct id_1Point')
+	assert str_contains(cf.content, 'uint32_t id_1field;')
+	assert str_contains(cf.content, 'offsetof(id_1Point')
+
+	mut v_res := generate_bindings(&s_tricky, .v_ffi_wrapper, sample_gen_limits()) or {
+		assert false
+		return
+	}
+	defer {
+		v_res.destroy()
+	}
+	vf := v_res.file_at(0) or {
+		assert false
+		return
+	}
+	assert str_contains(vf.content, 'pub struct C.id_1Point')
+	assert str_contains(vf.content, '\tid_1field u32')
+
+	// 2) Distinct field names that collide after identifier sanitization must fail closed
+	mut col_fields := [
+		schema.FieldSpec{
+			id:          1
+			name:        'a-b'
+			kind:        .u32_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          2
+			name:        'a_b'
+			kind:        .u32_t
+			requirement: .required
+		},
+	]
+	defer {
+		unsafe { col_fields.free() }
+	}
+	mut s_col := schema.new_schema('Pair', ver, col_fields, slim) or {
+		assert false
+		return
+	}
+	defer {
+		s_col.destroy()
+	}
+	if mut bad := generate_bindings(&s_col, .c_header, sample_gen_limits()) {
+		bad.destroy()
+		assert false, 'expected sanitized field collision to fail closed'
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if mut bad_v := generate_bindings(&s_col, .v_ffi_wrapper, sample_gen_limits()) {
+		bad_v.destroy()
+		assert false, 'expected sanitized field collision to fail closed in v_ffi_wrapper'
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// 3) Digit-prefixed field colliding with explicit id_ field must also fail closed
+	mut dig_col_fields := [
+		schema.FieldSpec{
+			id:          1
+			name:        '1x'
+			kind:        .u32_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          2
+			name:        'id_1x'
+			kind:        .u32_t
+			requirement: .required
+		},
+	]
+	defer {
+		unsafe { dig_col_fields.free() }
+	}
+	mut s_dig_col := schema.new_schema('DigPair', ver, dig_col_fields, slim) or {
+		assert false
+		return
+	}
+	defer {
+		s_dig_col.destroy()
+	}
+	if mut bad_d := generate_bindings(&s_dig_col, .c_header, sample_gen_limits()) {
+		bad_d.destroy()
+		assert false, 'expected digit-prefix collision to fail closed'
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// 4) C11 keywords, <stdint.h> macros, and C11 reserved '__*'/'_[A-Z]*' identifiers are
+	//    escaped with id_, while valid C11 members ('type', '_pad', 'string', 'fn') remain
+	//    unchanged in C headers and V keywords use '@<kw>' in V FFI wrappers.
+	mut kw_fields := [
+		schema.FieldSpec{
+			id:          1
+			name:        'switch'
+			kind:        .u32_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          2
+			name:        'UINT32_MAX'
+			kind:        .u32_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          3
+			name:        'fn'
+			kind:        .u16_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          4
+			name:        '__reserved'
+			kind:        .u8_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          5
+			name:        'type'
+			kind:        .u32_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          6
+			name:        '_pad'
+			kind:        .u8_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          7
+			name:        'string'
+			kind:        .u32_t
+			requirement: .required
+		},
+	]
+	defer {
+		unsafe { kw_fields.free() }
+	}
+	mut s_kw := schema.new_schema('struct', ver, kw_fields, slim) or {
+		assert false
+		return
+	}
+	defer {
+		s_kw.destroy()
+	}
+	mut kw_c := generate_bindings(&s_kw, .c_header, sample_gen_limits()) or {
+		assert false
+		return
+	}
+	defer {
+		kw_c.destroy()
+	}
+	kw_cf := kw_c.file_at(0) or {
+		assert false
+		return
+	}
+	assert str_contains(kw_cf.content, 'typedef struct id_struct {')
+	assert str_contains(kw_cf.content, 'uint32_t id_switch;')
+	assert str_contains(kw_cf.content, 'uint32_t id_UINT32_MAX;')
+	assert str_contains(kw_cf.content, 'uint16_t fn;')
+	assert str_contains(kw_cf.content, 'uint8_t id___reserved;')
+	assert str_contains(kw_cf.content, 'uint32_t type;')
+	assert str_contains(kw_cf.content, 'uint8_t _pad;')
+	assert str_contains(kw_cf.content, 'uint32_t string;')
+
+	mut kw_v := generate_bindings(&s_kw, .v_ffi_wrapper, sample_gen_limits()) or {
+		assert false
+		return
+	}
+	defer {
+		kw_v.destroy()
+	}
+	kw_vf := kw_v.file_at(0) or {
+		assert false
+		return
+	}
+	assert str_contains(kw_vf.content, 'pub struct C.id_struct')
+	assert str_contains(kw_vf.content, '\tid_switch u32')
+	assert str_contains(kw_vf.content, '\t@fn u16')
+	assert str_contains(kw_vf.content, '\t@type u32')
+	assert str_contains(kw_vf.content, '\t_pad u8')
+	assert str_contains(kw_vf.content, '\tstring u32')
+
+	mut kw_col_fields := [
+		schema.FieldSpec{
+			id:          1
+			name:        'switch'
+			kind:        .u32_t
+			requirement: .required
+		},
+		schema.FieldSpec{
+			id:          2
+			name:        'id_switch'
+			kind:        .u32_t
+			requirement: .required
+		},
+	]
+	defer {
+		unsafe { kw_col_fields.free() }
+	}
+	mut s_kw_col := schema.new_schema('KwPair', ver, kw_col_fields, slim) or {
+		assert false
+		return
+	}
+	defer {
+		s_kw_col.destroy()
+	}
+	if mut bad_kw := generate_bindings(&s_kw_col, .c_header, sample_gen_limits()) {
+		bad_kw.destroy()
+		assert false, 'expected keyword-escape collision to fail closed'
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// 5) ByteWriter short-circuits cleanly on u64 budget boundary AND at max_int - 1
+	//    (reserving 1 byte for bytestr() NUL terminator without signed int overflow).
+	mut bw := ByteWriter{
+		counting:  true
+		has_limit: true
+		max_bytes: 4
+	}
+	bw.write_str('abc')
+	assert !bw.exceeded && bw.pos == 3
+	bw.write_str('de')
+	assert bw.exceeded && bw.pos == 3
+
+	mut bw_lim := ByteWriter{
+		counting:  true
+		has_limit: true
+		max_bytes: u64(max_int)
+		pos:       u64(max_int) - 2
+	}
+	bw_lim.write_u8(`a`)
+	assert !bw_lim.exceeded && bw_lim.pos == u64(max_int) - 1
+	bw_lim.write_u8(`b`)
+	assert bw_lim.exceeded && bw_lim.pos == u64(max_int) - 1
+}

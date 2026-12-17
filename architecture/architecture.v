@@ -196,27 +196,91 @@ fn free_adj(mut adj [][]int) {
 	adj = [][]int{}
 }
 
-fn sort_strings_lex(mut arr []string) {
-	for i in 1 .. arr.len {
-		key := arr[i]
-		mut j := i - 1
-		for j >= 0 && arr[j] > key {
-			arr[j + 1] = arr[j]
-			j--
+fn sift_down_strings(mut arr []string, start int, end int) {
+	if end < 1 {
+		return
+	}
+	max_parent := (end - 1) / 2
+	mut root := start
+	for root <= max_parent {
+		child := root * 2 + 1
+		mut swap_i := root
+		if arr[swap_i] < arr[child] {
+			swap_i = child
 		}
-		arr[j + 1] = key
+		if child < end && arr[swap_i] < arr[child + 1] {
+			swap_i = child + 1
+		}
+		if swap_i == root {
+			return
+		}
+		tmp := arr[root]
+		arr[root] = arr[swap_i]
+		arr[swap_i] = tmp
+		root = swap_i
+	}
+}
+
+fn sort_strings_lex(mut arr []string) {
+	if arr.len < 2 {
+		return
+	}
+	mut start := (arr.len - 2) / 2
+	for start >= 0 {
+		sift_down_strings(mut arr, start, arr.len - 1)
+		start--
+	}
+	mut end := arr.len - 1
+	for end > 0 {
+		tmp := arr[end]
+		arr[end] = arr[0]
+		arr[0] = tmp
+		end--
+		sift_down_strings(mut arr, 0, end)
+	}
+}
+
+fn sift_down_ints(mut arr []int, start int, end int) {
+	if end < 1 {
+		return
+	}
+	max_parent := (end - 1) / 2
+	mut root := start
+	for root <= max_parent {
+		child := root * 2 + 1
+		mut swap_i := root
+		if arr[swap_i] < arr[child] {
+			swap_i = child
+		}
+		if child < end && arr[swap_i] < arr[child + 1] {
+			swap_i = child + 1
+		}
+		if swap_i == root {
+			return
+		}
+		tmp := arr[root]
+		arr[root] = arr[swap_i]
+		arr[swap_i] = tmp
+		root = swap_i
 	}
 }
 
 fn sort_ints_asc(mut arr []int) {
-	for i in 1 .. arr.len {
-		key := arr[i]
-		mut j := i - 1
-		for j >= 0 && arr[j] > key {
-			arr[j + 1] = arr[j]
-			j--
-		}
-		arr[j + 1] = key
+	if arr.len < 2 {
+		return
+	}
+	mut start := (arr.len - 2) / 2
+	for start >= 0 {
+		sift_down_ints(mut arr, start, arr.len - 1)
+		start--
+	}
+	mut end := arr.len - 1
+	for end > 0 {
+		tmp := arr[end]
+		arr[end] = arr[0]
+		arr[0] = tmp
+		end--
+		sift_down_ints(mut arr, 0, end)
 	}
 }
 
@@ -260,15 +324,47 @@ fn edge_less(a DependencyEdge, b DependencyEdge) bool {
 	return a.line < b.line
 }
 
-fn sort_edges_canon(mut edges []DependencyEdge) {
-	for i in 1 .. edges.len {
-		key := edges[i]
-		mut j := i - 1
-		for j >= 0 && edge_less(key, edges[j]) {
-			edges[j + 1] = edges[j]
-			j--
+fn sift_down_edges(mut edges []DependencyEdge, start int, end int) {
+	if end < 1 {
+		return
+	}
+	max_parent := (end - 1) / 2
+	mut root := start
+	for root <= max_parent {
+		child := root * 2 + 1
+		mut swap_i := root
+		if edge_less(edges[swap_i], edges[child]) {
+			swap_i = child
 		}
-		edges[j + 1] = key
+		if child < end && edge_less(edges[swap_i], edges[child + 1]) {
+			swap_i = child + 1
+		}
+		if swap_i == root {
+			return
+		}
+		tmp := edges[root]
+		edges[root] = edges[swap_i]
+		edges[swap_i] = tmp
+		root = swap_i
+	}
+}
+
+fn sort_edges_canon(mut edges []DependencyEdge) {
+	if edges.len < 2 {
+		return
+	}
+	mut start := (edges.len - 2) / 2
+	for start >= 0 {
+		sift_down_edges(mut edges, start, edges.len - 1)
+		start--
+	}
+	mut end := edges.len - 1
+	for end > 0 {
+		tmp := edges[end]
+		edges[end] = edges[0]
+		edges[0] = tmp
+		end--
+		sift_down_edges(mut edges, 0, end)
 	}
 }
 
@@ -356,48 +452,67 @@ mut:
 	sccs     [][]int
 }
 
-fn tarjan_strongconnect(u int, adj [][]int, mut st TarjanState) {
-	st.indices[u] = st.index
-	st.lowlink[u] = st.index
+fn tarjan_strongconnect_iterative(root int, adj [][]int, mut st TarjanState, mut dfs_u []int, mut dfs_e []int) {
+	st.indices[root] = st.index
+	st.lowlink[root] = st.index
 	st.index++
-	st.stack << u
-	st.on_stack[u] = true
+	st.stack << root
+	st.on_stack[root] = true
+	dfs_u << root
+	dfs_e << 0
 
-	for v in adj[u] {
-		if st.indices[v] < 0 {
-			tarjan_strongconnect(v, adj, mut st)
-			if st.lowlink[v] < st.lowlink[u] {
-				st.lowlink[u] = st.lowlink[v]
+	for dfs_u.len > 0 {
+		top := dfs_u.len - 1
+		u := dfs_u[top]
+		ei := dfs_e[top]
+		if ei < adj[u].len {
+			dfs_e[top] = ei + 1
+			v := adj[u][ei]
+			if st.indices[v] < 0 {
+				st.indices[v] = st.index
+				st.lowlink[v] = st.index
+				st.index++
+				st.stack << v
+				st.on_stack[v] = true
+				dfs_u << v
+				dfs_e << 0
+			} else if st.on_stack[v] {
+				if st.indices[v] < st.lowlink[u] {
+					st.lowlink[u] = st.indices[v]
+				}
 			}
-		} else if st.on_stack[v] {
-			if st.indices[v] < st.lowlink[u] {
-				st.lowlink[u] = st.indices[v]
+		} else {
+			dfs_u.pop()
+			dfs_e.pop()
+			if st.lowlink[u] == st.indices[u] {
+				mut count := 0
+				for k := st.stack.len - 1; k >= 0; k-- {
+					count++
+					if st.stack[k] == u {
+						break
+					}
+				}
+				mut scc := []int{cap: count}
+				for {
+					w := st.stack.pop()
+					st.on_stack[w] = false
+					scc << w
+					if w == u {
+						break
+					}
+				}
+				if scc.len > 1 {
+					sort_ints_asc(mut scc)
+				}
+				st.sccs << scc
+			}
+			if dfs_u.len > 0 {
+				parent := dfs_u[dfs_u.len - 1]
+				if st.lowlink[u] < st.lowlink[parent] {
+					st.lowlink[parent] = st.lowlink[u]
+				}
 			}
 		}
-	}
-
-	if st.lowlink[u] == st.indices[u] {
-		mut count := 0
-		for k := st.stack.len - 1; k >= 0; k-- {
-			count++
-			if st.stack[k] == u {
-				break
-			}
-		}
-		mut scc := []int{cap: count}
-		for {
-			w := st.stack[st.stack.len - 1]
-			st.stack.delete(st.stack.len - 1)
-			st.on_stack[w] = false
-			scc << w
-			if w == u {
-				break
-			}
-		}
-		if scc.len > 1 {
-			sort_ints_asc(mut scc)
-		}
-		st.sccs << scc
 	}
 }
 
@@ -486,9 +601,21 @@ fn extract_cycles(n int, adj [][]int, nodes []string, max_cycles int) ![]CyclePa
 		}
 		unsafe { st.sccs.free() }
 	}
+	mut dfs_u := []int{cap: n}
+	mut dfs_e := []int{cap: n}
+	unsafe {
+		dfs_u.flags.set(.noslices)
+		dfs_e.flags.set(.noslices)
+	}
+	defer {
+		unsafe {
+			dfs_u.free()
+			dfs_e.free()
+		}
+	}
 	for i in 0 .. n {
 		if st.indices[i] < 0 {
-			tarjan_strongconnect(i, adj, mut st)
+			tarjan_strongconnect_iterative(i, adj, mut st, mut dfs_u, mut dfs_e)
 		}
 	}
 	// Sort cyclic SCCs deterministically by their smallest node index.
@@ -579,6 +706,239 @@ fn seg_equals(s string, start int, end int, target string) bool {
 	return true
 }
 
+fn is_ascii_alpha_arch(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`)
+}
+
+fn ascii_upper_arch(b u8) u8 {
+	if b >= `a` && b <= `z` {
+		return b - 32
+	}
+	return b
+}
+
+enum PathRootKindArch {
+	relative
+	posix_abs
+	win_drive_abs
+	win_drive_rel
+	unc_abs
+}
+
+struct ArchPathSeg {
+	start int
+	end   int
+}
+
+struct NormPathInfoArch {
+	root_kind       PathRootKindArch
+	drive_letter    u8
+	unc_end         int
+	leading_parents int
+mut:
+	segs []ArchPathSeg
+}
+
+fn is_dotdot_arch(s string, start int, end int) bool {
+	return end - start == 2 && s[start] == `.` && s[start + 1] == `.`
+}
+
+fn find_unc_root_end_arch(path string, dir_end int) int {
+	if dir_end < 5 || !is_path_sep(path[0]) || !is_path_sep(path[1]) || is_path_sep(path[2]) {
+		return -1
+	}
+	mut p := 2
+	for p < dir_end && !is_path_sep(path[p]) {
+		p++
+	}
+	if p == 2 || p >= dir_end {
+		return -1
+	}
+	for p < dir_end && is_path_sep(path[p]) {
+		p++
+	}
+	share_start := p
+	for p < dir_end && !is_path_sep(path[p]) {
+		p++
+	}
+	if p == share_start {
+		return -1
+	}
+	return p
+}
+
+fn parse_norm_dir_arch(path string, dir_end int) NormPathInfoArch {
+	mut root_kind := PathRootKindArch.relative
+	mut drive_letter := u8(0)
+	mut unc_end := 0
+	mut idx := 0
+
+	if dir_end >= 2 && is_ascii_alpha_arch(path[0]) && path[1] == `:` {
+		drive_letter = ascii_upper_arch(path[0])
+		if path.len >= 3 && is_path_sep(path[2]) {
+			root_kind = .win_drive_abs
+			idx = if dir_end >= 3 { 3 } else { dir_end }
+			for idx < dir_end && is_path_sep(path[idx]) {
+				idx++
+			}
+		} else {
+			root_kind = .win_drive_rel
+			idx = 2
+		}
+	} else {
+		unc_end = find_unc_root_end_arch(path, dir_end)
+		if unc_end > 0 {
+			root_kind = .unc_abs
+			idx = unc_end
+			for idx < dir_end && is_path_sep(path[idx]) {
+				idx++
+			}
+		} else if dir_end >= 1 && is_path_sep(path[0]) {
+			root_kind = .posix_abs
+			idx = 1
+			for idx < dir_end && is_path_sep(path[idx]) {
+				idx++
+			}
+		}
+	}
+
+	is_abs := root_kind in [.posix_abs, .win_drive_abs, .unc_abs]
+	mut segs := []ArchPathSeg{cap: 8}
+	unsafe { segs.flags.set(.noslices) }
+	mut leading_parents := 0
+
+	for idx < dir_end {
+		for idx < dir_end && is_path_sep(path[idx]) {
+			idx++
+		}
+		if idx >= dir_end {
+			break
+		}
+		seg_start := idx
+		for idx < dir_end && !is_path_sep(path[idx]) {
+			idx++
+		}
+		seg_end := idx
+		if seg_end - seg_start == 1 && path[seg_start] == `.` {
+			continue
+		}
+		if is_dotdot_arch(path, seg_start, seg_end) {
+			if segs.len > 0 {
+				segs.pop()
+			} else if !is_abs {
+				leading_parents++
+			}
+			continue
+		}
+		segs << ArchPathSeg{
+			start: seg_start
+			end:   seg_end
+		}
+	}
+	return NormPathInfoArch{
+		root_kind:       root_kind
+		drive_letter:    drive_letter
+		unc_end:         unc_end
+		leading_parents: leading_parents
+		segs:            segs
+	}
+}
+
+fn path_dir_norm_arch(path string) string {
+	mut dir_end := -1
+	for i := path.len - 1; i >= 0; i-- {
+		if is_path_sep(path[i]) {
+			dir_end = i
+			break
+		}
+	}
+	if dir_end < 0 {
+		if path.len >= 2 && is_ascii_alpha_arch(path[0]) && path[1] == `:` {
+			mut dbuf := []u8{len: 2, cap: 2}
+			dbuf[0] = ascii_upper_arch(path[0])
+			dbuf[1] = `:`
+			res := dbuf.bytestr()
+			unsafe { dbuf.free() }
+			return res
+		}
+		return ''
+	}
+	if dir_end == 0 {
+		return clone_str('/')
+	}
+	mut info := parse_norm_dir_arch(path, dir_end)
+	defer {
+		unsafe { info.segs.free() }
+	}
+	if info.root_kind == .relative && info.leading_parents == 0 && info.segs.len == 0 {
+		return ''
+	}
+	mut cap_est := 4 + info.unc_end + info.leading_parents * 3
+	for seg in info.segs {
+		cap_est += (seg.end - seg.start) + 1
+	}
+	mut buf := []u8{cap: cap_est}
+	unsafe { buf.flags.set(.noslices) }
+	mut need_sep := false
+	match info.root_kind {
+		.posix_abs {
+			buf << `/`
+		}
+		.win_drive_abs {
+			buf << info.drive_letter
+			buf << `:`
+			buf << `/`
+		}
+		.win_drive_rel {
+			buf << info.drive_letter
+			buf << `:`
+		}
+		.unc_abs {
+			buf << `/`
+			buf << `/`
+			mut p := 2
+			for p < info.unc_end && is_path_sep(path[p]) {
+				p++
+			}
+			mut prev_sep := false
+			for p < info.unc_end {
+				if is_path_sep(path[p]) {
+					if !prev_sep {
+						buf << `/`
+						prev_sep = true
+					}
+				} else {
+					buf << path[p]
+					prev_sep = false
+				}
+				p++
+			}
+			need_sep = buf.len > 2
+		}
+		.relative {}
+	}
+	for _ in 0 .. info.leading_parents {
+		if need_sep {
+			buf << `/`
+		}
+		buf << `.`
+		buf << `.`
+		need_sep = true
+	}
+	for seg in info.segs {
+		if need_sep {
+			buf << `/`
+		}
+		for k in seg.start .. seg.end {
+			buf << path[k]
+		}
+		need_sep = true
+	}
+	res := buf.bytestr()
+	unsafe { buf.free() }
+	return res
+}
+
 fn qual_module_name(path string, mod_name string) string {
 	mut dir_end := -1
 	for i := path.len - 1; i >= 0; i-- {
@@ -590,62 +950,29 @@ fn qual_module_name(path string, mod_name string) string {
 	if dir_end <= 0 {
 		return clone_str(mod_name)
 	}
-	mut seg_count := 0
-	mut last_start := -1
-	mut last_end := -1
-	mut total_len := 0
-	mut idx := 0
-	for idx < dir_end {
-		for idx < dir_end && is_path_sep(path[idx]) {
-			idx++
-		}
-		if idx >= dir_end {
-			break
-		}
-		seg_start := idx
-		for idx < dir_end && !is_path_sep(path[idx]) {
-			idx++
-		}
-		seg_end := idx
-		if seg_end - seg_start == 1 && path[seg_start] == `.` {
-			continue
-		}
-		if seg_count > 0 {
-			total_len++
-		}
-		total_len += seg_end - seg_start
-		seg_count++
-		last_start = seg_start
-		last_end = seg_end
+	mut info := parse_norm_dir_arch(path, dir_end)
+	defer {
+		unsafe { info.segs.free() }
 	}
-	if seg_count < 2 || last_start < 0 || !seg_equals(path, last_start, last_end, mod_name) {
+	if info.segs.len < 2 {
 		return clone_str(mod_name)
 	}
+	last := info.segs[info.segs.len - 1]
+	if !seg_equals(path, last.start, last.end, mod_name) {
+		return clone_str(mod_name)
+	}
+	mut total_len := info.segs.len - 1
+	for seg in info.segs {
+		total_len += seg.end - seg.start
+	}
 	mut buf := []u8{cap: total_len}
-	mut wrote_any := false
-	idx = 0
-	for idx < dir_end {
-		for idx < dir_end && is_path_sep(path[idx]) {
-			idx++
-		}
-		if idx >= dir_end {
-			break
-		}
-		seg_start := idx
-		for idx < dir_end && !is_path_sep(path[idx]) {
-			idx++
-		}
-		seg_end := idx
-		if seg_end - seg_start == 1 && path[seg_start] == `.` {
-			continue
-		}
-		if wrote_any {
+	for i, seg in info.segs {
+		if i > 0 {
 			buf << `.`
 		}
-		for k in seg_start .. seg_end {
+		for k in seg.start .. seg.end {
 			buf << path[k]
 		}
-		wrote_any = true
 	}
 	res := buf.bytestr()
 	unsafe { buf.free() }
@@ -677,20 +1004,49 @@ fn is_dot_suffix(full string, suffix string) bool {
 	return true
 }
 
-fn resolve_import_target(imp_path string, file_short []string, file_canon []string) string {
-	for c in file_canon {
+fn resolve_import_target(imp_path string, file_short []string, orig_canon []string, resolved_canon []string) string {
+	// 1. Prefer exact match against original canonical module identity so mixed
+	//    spellings (e.g. `src.x.util` and shortened `x.util`) converge to one node.
+	for i, c in orig_canon {
+		if c == imp_path {
+			return resolved_canon[i]
+		}
+	}
+	// 2. Match against shortened/resolved canonical identities.
+	for c in resolved_canon {
 		if c == imp_path {
 			return c
 		}
 	}
+	// 3. Unique dot-suffix match against original canonical identities (handles
+	//    intermediate suffix spellings such as `b.c.util` alongside `c.util`).
+	if str_has_dot(imp_path) {
+		mut unique := ''
+		mut ambiguous := false
+		for i, c in orig_canon {
+			if (imp_path == file_short[i] || is_dot_suffix(imp_path, file_short[i]))
+				&& is_dot_suffix(c, imp_path) {
+				if unique == '' {
+					unique = resolved_canon[i]
+				} else if resolved_canon[i] != unique {
+					ambiguous = true
+					break
+				}
+			}
+		}
+		if unique != '' && !ambiguous {
+			return unique
+		}
+	}
+	// 4. Bare short-name import uniquely matching a single module.
 	if !str_has_dot(imp_path) {
 		mut unique := ''
 		mut ambiguous := false
 		for i, sh in file_short {
 			if sh == imp_path {
 				if unique == '' {
-					unique = file_canon[i]
-				} else if file_canon[i] != unique {
+					unique = resolved_canon[i]
+				} else if resolved_canon[i] != unique {
 					ambiguous = true
 					break
 				}
@@ -721,6 +1077,13 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 	defer {
 		unsafe { (&array(&file_short)).free() }
 	}
+	mut file_dir := []string{cap: f_cnt}
+	defer {
+		for s in file_dir {
+			unsafe { s.free() }
+		}
+		unsafe { (&array(&file_dir)).free() }
+	}
 	mut file_canon := []string{cap: f_cnt}
 	defer {
 		for s in file_canon {
@@ -734,31 +1097,91 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 			return errors.new_literal(err_invalid_config, .invalid_input, 'empty module name in project')
 		}
 		file_short << f.module_name
+		file_dir << path_dir_norm_arch(f.path)
 		file_canon << qual_module_name(f.path, f.module_name)
 		max_node_cap += f.imports.len
 		max_edge_cap += f.imports.len
 	}
-	// If an import uses a qualified dot-suffix of a file's directory path (e.g. pkg.b for src/pkg/b/b.v),
-	// normalize the file's canonical name to that qualified import path.
+	// Collect distinct dotted import paths once so suffix shortening runs in O(D * F)
+	// rather than rescanning all files per (file, importer, import) triple.
+	mut dotted_imps := []string{cap: max_edge_cap}
+	defer {
+		unsafe { (&array(&dotted_imps)).free() }
+	}
 	for i in 0 .. f_cnt {
-		mut best_match := ''
-		for j in 0 .. f_cnt {
-			fj := proj.file_at(j)!
-			for imp in fj.imports {
-				if imp.module_path == '' || !str_has_dot(imp.module_path) {
-					continue
-				}
-				if (imp.module_path == file_short[i] || is_dot_suffix(imp.module_path, file_short[i]))
-					&& is_dot_suffix(file_canon[i], imp.module_path) {
-					if best_match == '' || imp.module_path.len < best_match.len {
-						best_match = imp.module_path
-					}
+		fi := proj.file_at(i)!
+		for imp in fi.imports {
+			if imp.module_path != '' && str_has_dot(imp.module_path) {
+				dotted_imps << imp.module_path
+			}
+		}
+	}
+	sort_strings_lex(mut dotted_imps)
+
+	mut best_short := []string{len: f_cnt, init: ''}
+	defer {
+		unsafe { (&array(&best_short)).free() }
+	}
+	for di in 0 .. dotted_imps.len {
+		imp_path := dotted_imps[di]
+		if di > 0 && dotted_imps[di - 1] == imp_path {
+			continue
+		}
+		mut has_exact := false
+		mut suf_dir := ''
+		mut suf_dirs := 0
+		for k in 0 .. f_cnt {
+			if file_canon[k] == imp_path {
+				has_exact = true
+				break
+			}
+			if (imp_path == file_short[k] || is_dot_suffix(imp_path, file_short[k]))
+				&& is_dot_suffix(file_canon[k], imp_path) {
+				if suf_dirs == 0 {
+					suf_dir = file_dir[k]
+					suf_dirs = 1
+				} else if file_dir[k] != suf_dir {
+					suf_dirs++
+					break
 				}
 			}
 		}
-		if best_match != '' {
-			unsafe { file_canon[i].free() }
-			file_canon[i] = clone_str(best_match)
+		if has_exact || suf_dirs != 1 {
+			continue
+		}
+		for k in 0 .. f_cnt {
+			if file_dir[k] == suf_dir && is_dot_suffix(file_canon[k], imp_path) {
+				if best_short[k] == '' || imp_path.len < best_short[k].len {
+					best_short[k] = imp_path
+				}
+			}
+		}
+	}
+
+	mut resolved_canon := []string{cap: f_cnt}
+	defer {
+		for s in resolved_canon {
+			unsafe { s.free() }
+		}
+		unsafe { (&array(&resolved_canon)).free() }
+	}
+	for i in 0 .. f_cnt {
+		resolved_canon << if best_short[i] != '' {
+			clone_str(best_short[i])
+		} else {
+			clone_str(file_canon[i])
+		}
+	}
+	// Fail closed if two physically distinct normalized directories claim the same dotted canonical
+	// module name. Bare short module names (e.g. multiple `module main` entrypoints) merge as before.
+	for i in 0 .. f_cnt {
+		if !str_has_dot(resolved_canon[i]) {
+			continue
+		}
+		for j in i + 1 .. f_cnt {
+			if resolved_canon[i] == resolved_canon[j] && file_dir[i] != file_dir[j] {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'ambiguous canonical module name across distinct directories')
+			}
 		}
 	}
 
@@ -787,7 +1210,7 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 	}
 	for i in 0 .. f_cnt {
 		f := proj.file_at(i)!
-		from_mod := file_canon[i]
+		from_mod := resolved_canon[i]
 		if !contains_str(nodes, from_mod) {
 			nodes << clone_str(from_mod)
 		}
@@ -795,7 +1218,7 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 			if imp.module_path == '' {
 				continue
 			}
-			to_mod := resolve_import_target(imp.module_path, file_short, file_canon)
+			to_mod := resolve_import_target(imp.module_path, file_short, file_canon, resolved_canon)
 			if !contains_str(nodes, to_mod) {
 				nodes << clone_str(to_mod)
 			}
@@ -849,16 +1272,20 @@ pub fn from_edges(modules []string, edges []DependencyEdge, limits GraphLimits) 
 		if m == '' {
 			return errors.new_literal(err_invalid_config, .invalid_input, 'module name cannot be empty')
 		}
-		if contains_str(owned_nodes, m) {
+		owned_nodes << clone_str(m)
+	}
+	sort_strings_lex(mut owned_nodes)
+	for i in 1 .. owned_nodes.len {
+		if owned_nodes[i - 1] == owned_nodes[i] {
 			return errors.new_literal(err_invalid_config, .invalid_input, 'duplicate module name')
 		}
-		owned_nodes << clone_str(m)
 	}
 	for e in edges {
 		if e.from_module == '' || e.to_module == '' {
 			return errors.new_literal(err_invalid_config, .invalid_input, 'edge endpoints cannot be empty')
 		}
-		if !contains_str(owned_nodes, e.from_module) || !contains_str(owned_nodes, e.to_module) {
+		if find_node_index(owned_nodes, e.from_module) < 0
+			|| find_node_index(owned_nodes, e.to_module) < 0 {
 			return errors.new_literal(err_unknown_module, .not_found, 'edge references unknown module')
 		}
 		owned_edges << DependencyEdge{

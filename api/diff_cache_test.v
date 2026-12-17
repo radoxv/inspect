@@ -485,3 +485,63 @@ fn test_diff_cache_doc_digest_delta_clear_and_max_entries_one() ! {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_diff_cache_lru_stale_hit_id_no_aba_corruption() ! {
+	mut surfs := []ApiSurface{cap: 6}
+	defer {
+		for mut s in surfs {
+			s.destroy()
+		}
+		unsafe { surfs.free() }
+	}
+	extract_into(mut surfs, cache_pin_linux(), 'module m\n\npub fn x() int { return 1 }\n')!
+	extract_into(mut surfs, cache_pin_linux(), 'module m\n\npub fn y() int { return 2 }\n')!
+	extract_into(mut surfs, cache_pin_linux(), 'module m\n\npub fn a() int { return 10 }\npub fn b() int { return 20 }\npub fn c() int { return 30 }\npub fn d() int { return 40 }\npub fn y() int { return 2 }\n')!
+	extract_into(mut surfs, cache_pin_linux(), 'module m\n\npub fn e() int { return 50 }\n')!
+	extract_into(mut surfs, cache_pin_linux(), 'module m\n\npub fn d() int { return 40 }\n')!
+	extract_into(mut surfs, cache_pin_linux(), 'module m\n\npub fn c() int { return 30 }\n')!
+
+	s_x := unsafe { &surfs[0] }
+	s_y := unsafe { &surfs[1] }
+	s_batch := unsafe { &surfs[2] }
+	s_e := unsafe { &surfs[3] }
+	s_d := unsafe { &surfs[4] }
+	s_c := unsafe { &surfs[5] }
+
+	pol := DiffPolicy{
+		strictness:  .source_and_abi
+		max_changes: 16
+	}
+	// max_entries = 2 (< 4 so surface index is inactive); warm LRU with [x (LRU), y (MRU)].
+	mut lru := new_diff_cache(DiffCacheConfig{
+		max_entries:     2
+		eviction_policy: .lru
+	})!
+	defer {
+		lru.destroy()
+	}
+	mut d1 := diff_surfaces_cached(s_x, s_x, pol, mut lru)!
+	d1.destroy()
+	mut d2 := diff_surfaces_cached(s_y, s_y, pol, mut lru)!
+	d2.destroy()
+
+	// Diff [a, b, c, d, y]: a..d miss and evict x, y, a, b (recycling y's freed sig_id for c);
+	// y was a Phase-1 hit but was evicted before Phase-2 reaches y, so its stale sig_id
+	// must NOT falsely promote c over d (MRU)! Final LRU order MUST be [c (LRU), d (MRU)].
+	mut d3 := diff_surfaces_cached(s_batch, s_batch, pol, mut lru)!
+	d3.destroy()
+
+	// Insert e: MUST evict c (LRU), retaining [d, e].
+	mut d4 := diff_surfaces_cached(s_e, s_e, pol, mut lru)!
+	d4.destroy()
+
+	hits_before_d := lru.hits()
+	mut d5 := diff_surfaces_cached(s_d, s_d, pol, mut lru)!
+	d5.destroy()
+	assert lru.hits() == hits_before_d + 1
+
+	misses_before_c := lru.misses()
+	mut d6 := diff_surfaces_cached(s_c, s_c, pol, mut lru)!
+	d6.destroy()
+	assert lru.misses() == misses_before_c + 1
+}

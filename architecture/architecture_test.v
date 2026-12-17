@@ -645,3 +645,289 @@ fn test_check_rules_grows_past_initial_64_violations_without_leak() ! {
 	v99 := rep.violation_at(99)!
 	assert v99.rule_id == 'deny_a_to_b'
 }
+
+fn test_from_project_dotdot_path_normalization_detects_cycle_and_rules() ! {
+	inputs := [
+		inspect.SourceInput{
+			path:    'pkg/a/a.v'
+			content: 'module a\nimport pkg.b\nfn fa() {}\n'
+		},
+		inspect.SourceInput{
+			path:    'pkg/sub/../b/b.v'
+			content: 'module b\nimport pkg.a\nfn fb() {}\n'
+		},
+	]
+	defer {
+		unsafe { inputs.free() }
+	}
+	mut proj := inspect.parse_project(arch_test_pin(), inputs, arch_test_source_limits())!
+	mut g := from_project(&proj, arch_test_graph_limits())!
+	proj.destroy()
+	defer {
+		g.destroy()
+	}
+	assert g.node_count() == 2
+	assert !g.is_acyclic()
+	assert g.cycle_count() == 1
+
+	rules := [
+		ArchitectureRule{
+			id:          'deny_b_to_a'
+			from_prefix: 'pkg.b'
+			to_prefix:   'pkg.a'
+			action:      .deny
+			scope:       .direct_only
+			reason:      'pkg.b must not import pkg.a'
+		},
+	]
+	defer {
+		unsafe { rules.free() }
+	}
+	mut rep := check_rules(&g, rules, 8)!
+	defer {
+		rep.destroy()
+	}
+	assert !rep.passed()
+	assert rep.violation_count() == 1
+	assert rep.violation_at(0)!.from_module == 'pkg.b'
+	assert rep.violation_at(0)!.to_module == 'pkg.a'
+
+	// Leading '..' above root preserves ordinary qualification without emitting '....',
+	// and detects cycles across parent-prefixed paths.
+	esc_inputs := [
+		inspect.SourceInput{
+			path:    '../pkg/a/a.v'
+			content: 'module a\nimport pkg.b\nfn fa() {}\n'
+		},
+		inspect.SourceInput{
+			path:    '../pkg/b/b.v'
+			content: 'module b\nimport pkg.a\nfn fb() {}\n'
+		},
+	]
+	defer {
+		unsafe { esc_inputs.free() }
+	}
+	mut p_esc := inspect.parse_project(arch_test_pin(), esc_inputs, arch_test_source_limits())!
+	mut g_esc := from_project(&p_esc, arch_test_graph_limits())!
+	p_esc.destroy()
+	defer {
+		g_esc.destroy()
+	}
+	assert g_esc.node_count() == 2
+	assert !g_esc.is_acyclic()
+	assert g_esc.cycle_count() == 1
+
+	// Windows drive root with '..' clamps at root and never leaks drive letter into module name.
+	win_inputs := [
+		inspect.SourceInput{
+			path:    'C:\\..\\pkg\\a\\a.v'
+			content: 'module a\nimport pkg.b\nfn fa() {}\n'
+		},
+		inspect.SourceInput{
+			path:    'C:\\pkg\\sub\\..\\b\\b.v'
+			content: 'module b\nimport pkg.a\nfn fb() {}\n'
+		},
+	]
+	defer {
+		unsafe { win_inputs.free() }
+	}
+	mut p_win := inspect.parse_project(arch_test_pin(), win_inputs, arch_test_source_limits())!
+	mut g_win := from_project(&p_win, arch_test_graph_limits())!
+	p_win.destroy()
+	defer {
+		g_win.destroy()
+	}
+	assert g_win.node_count() == 2
+	assert !g_win.is_acyclic()
+	assert g_win.cycle_count() == 1
+
+	// Repeated POSIX root slashes ('///pkg/a/a.v') are POSIX absolute, NOT UNC,
+	// so they still detect cycles with '/pkg/b/b.v'.
+	posix_slash_inputs := [
+		inspect.SourceInput{
+			path:    '///pkg/a/a.v'
+			content: 'module a\nimport pkg.b\nfn fa() {}\n'
+		},
+		inspect.SourceInput{
+			path:    '/pkg/b/b.v'
+			content: 'module b\nimport pkg.a\nfn fb() {}\n'
+		},
+	]
+	defer {
+		unsafe { posix_slash_inputs.free() }
+	}
+	mut p_ps := inspect.parse_project(arch_test_pin(), posix_slash_inputs, arch_test_source_limits())!
+	mut g_ps := from_project(&p_ps, arch_test_graph_limits())!
+	p_ps.destroy()
+	defer {
+		g_ps.destroy()
+	}
+	assert g_ps.node_count() == 2
+	assert !g_ps.is_acyclic()
+
+	// Physically distinct roots claiming the same canonical dotted module fail closed.
+	clash_inputs := [
+		inspect.SourceInput{
+			path:    'C:/pkg/core/a.v'
+			content: 'module core\nfn fa() {}\n'
+		},
+		inspect.SourceInput{
+			path:    'D:/pkg/core/b.v'
+			content: 'module core\nfn fb() {}\n'
+		},
+	]
+	defer {
+		unsafe { clash_inputs.free() }
+	}
+	mut p_clash := inspect.parse_project(arch_test_pin(), clash_inputs, arch_test_source_limits())!
+	if mut g_clash := from_project(&p_clash, arch_test_graph_limits()) {
+		g_clash.destroy()
+		p_clash.destroy()
+		assert false, 'expected distinct roots claiming same canonical module to fail closed'
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	p_clash.destroy()
+
+	// Multiple `module main` entrypoints in distinct directories must still succeed and merge.
+	multi_main_inputs := [
+		inspect.SourceInput{
+			path:    'cmd/a/main.v'
+			content: 'module main\nfn main() {}\n'
+		},
+		inspect.SourceInput{
+			path:    'cmd/b/main.v'
+			content: 'module main\nfn main() {}\n'
+		},
+	]
+	defer {
+		unsafe { multi_main_inputs.free() }
+	}
+	mut p_mm := inspect.parse_project(arch_test_pin(), multi_main_inputs, arch_test_source_limits())!
+	mut g_mm := from_project(&p_mm, arch_test_graph_limits())!
+	p_mm.destroy()
+	defer {
+		g_mm.destroy()
+	}
+	assert g_mm.node_count() == 1 && g_mm.is_acyclic()
+
+	// Suffix shortening must NOT rewrite vendor/x/util to x.util when an exact x/util exists.
+	exact_vs_vendor := [
+		inspect.SourceInput{
+			path:    'x/util/a.v'
+			content: 'module util\nfn fa() {}\n'
+		},
+		inspect.SourceInput{
+			path:    'vendor/x/util/b.v'
+			content: 'module util\nfn fb() {}\n'
+		},
+		inspect.SourceInput{
+			path:    'app/main.v'
+			content: 'module app\nimport x.util\nfn run() {}\n'
+		},
+	]
+	defer {
+		unsafe { exact_vs_vendor.free() }
+	}
+	mut p_ev := inspect.parse_project(arch_test_pin(), exact_vs_vendor, arch_test_source_limits())!
+	mut g_ev := from_project(&p_ev, arch_test_graph_limits())!
+	p_ev.destroy()
+	defer {
+		g_ev.destroy()
+	}
+	assert g_ev.node_count() == 3 && g_ev.is_acyclic()
+
+	// Mixed import spellings (full `src.x.util` and suffix `x.util`) must resolve to one node
+	// and detect cycles identically across all 6 input permutations.
+	ms_util := inspect.SourceInput{
+		path:    'src/x/util/a.v'
+		content: 'module util\nimport app\nfn fa() {}\n'
+	}
+	ms_app := inspect.SourceInput{
+		path:    'app/main.v'
+		content: 'module app\nimport src.x.util\nfn run() {}\n'
+	}
+	ms_cli := inspect.SourceInput{
+		path:    'client/main.v'
+		content: 'module client\nimport x.util\nfn cli() {}\n'
+	}
+	ms_perms := [
+		[ms_util, ms_app, ms_cli],
+		[ms_util, ms_cli, ms_app],
+		[ms_app, ms_util, ms_cli],
+		[ms_app, ms_cli, ms_util],
+		[ms_cli, ms_util, ms_app],
+		[ms_cli, ms_app, ms_util],
+	]
+	defer {
+		for perm in ms_perms {
+			unsafe { perm.free() }
+		}
+		unsafe { ms_perms.free() }
+	}
+	for perm in ms_perms {
+		mut p_ms := inspect.parse_project(arch_test_pin(), perm, arch_test_source_limits())!
+		mut g_ms := from_project(&p_ms, arch_test_graph_limits()) or {
+			p_ms.destroy()
+			return err
+		}
+		p_ms.destroy()
+		assert g_ms.node_count() == 3
+		assert !g_ms.is_acyclic()
+		assert g_ms.cycle_count() == 1
+		g_ms.destroy()
+	}
+}
+
+fn format_node_5(idx int) string {
+	mut buf := []u8{len: 6, cap: 6}
+	buf[0] = `m`
+	mut v := idx
+	for i := 5; i >= 1; i-- {
+		buf[i] = u8(`0` + (v % 10))
+		v /= 10
+	}
+	res := buf.bytestr()
+	unsafe { buf.free() }
+	return res
+}
+
+fn test_deep_cyclic_graph_iterative_tarjan_no_stack_overflow() ! {
+	n := 15000
+	mut mods := []string{cap: n}
+	mut edges := []DependencyEdge{cap: n}
+	defer {
+		for m in mods {
+			unsafe { m.free() }
+		}
+		unsafe {
+			(&array(&mods)).free()
+			edges.free()
+		}
+	}
+	for i in 0 .. n {
+		mods << format_node_5(i)
+	}
+	for i in 0 .. n {
+		edges << DependencyEdge{
+			from_module: mods[i]
+			to_module:   mods[(i + 1) % n]
+		}
+	}
+	mut g := from_edges(mods, edges, GraphLimits{
+		max_nodes:      n + 16
+		max_edges:      n + 16
+		max_cycles:     8
+		max_violations: 8
+	})!
+	defer {
+		g.destroy()
+	}
+	assert !g.is_acyclic()
+	assert g.cycle_count() == 1
+	c0 := g.cycle_at(0)!
+	assert c0.modules.len == n + 1
+	assert c0.modules[0] == 'm00000'
+	assert c0.modules[n] == 'm00000'
+}

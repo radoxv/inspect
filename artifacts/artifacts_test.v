@@ -969,3 +969,169 @@ fn test_large_sbom_and_slsa_exceeding_4096_bytes_and_limit() ! {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_sbom_and_slsa_deterministic_under_dependency_permutation() ! {
+	ba := [u8(1), 2, 3]
+	bz := [u8(4), 5, 6]
+	bca := [u8(7), 8, 9]
+	bcz := [u8(10), 11, 12]
+	da := inspect.sha256_bytes(ba)
+	dz := inspect.sha256_bytes(bz)
+	dca := inspect.sha256_bytes(bca)
+	dcz := inspect.sha256_bytes(bcz)
+	unsafe {
+		ba.free()
+		bz.free()
+		bca.free()
+		bcz.free()
+	}
+
+	dep_a := builds.DepLock{
+		name:           'alpha'
+		repo_url:       'https://github.com/radoxv/alpha'
+		version:        '1.0.0'
+		commit_sha:     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+		content_digest: da
+		deps:           []string{}
+	}
+	dep_z := builds.DepLock{
+		name:           'zeta'
+		repo_url:       'https://github.com/radoxv/zeta'
+		version:        '2.0.0'
+		commit_sha:     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+		content_digest: dz
+		deps:           []string{}
+	}
+	cdep_a := builds.CDepPin{
+		name:       'liba'
+		version:    '1.0.0'
+		pkg_digest: dca
+		link_flags: []string{}
+	}
+	cdep_z := builds.CDepPin{
+		name:       'libz'
+		version:    '2.0.0'
+		pkg_digest: dcz
+		link_flags: []string{}
+	}
+
+	deps_az := [dep_a, dep_z]
+	deps_za := [dep_z, dep_a]
+	cdeps_az := [cdep_a, cdep_z]
+	cdeps_za := [cdep_z, cdep_a]
+	flags := ['-gc', 'none']
+	payload := [u8(0xca), 0xfe, 0xba, 0xbe]
+	defer {
+		unsafe {
+			deps_az.free()
+			deps_za.free()
+			cdeps_az.free()
+			cdeps_za.free()
+			(&array(&flags)).free()
+			payload.free()
+		}
+	}
+
+	mut plan_az := builds.plan_build(builds.BuildSpec{
+		name:      'perm-app'
+		version:   '1.0.0'
+		toolchain: art_pin()
+		mode:      .gc_none_prod
+		isolation: .strict_hermetic
+		flags:     flags
+		deps:      deps_az
+		c_deps:    cdeps_az
+		inputs:    []builds.BuildInput{}
+	}, art_build_limits())!
+	defer {
+		plan_az.destroy()
+	}
+	mut plan_za := builds.plan_build(builds.BuildSpec{
+		name:      'perm-app'
+		version:   '1.0.0'
+		toolchain: art_pin()
+		mode:      .gc_none_prod
+		isolation: .strict_hermetic
+		flags:     flags
+		deps:      deps_za
+		c_deps:    cdeps_za
+		inputs:    []builds.BuildInput{}
+	}, art_build_limits())!
+	defer {
+		plan_za.destroy()
+	}
+
+	mut art_az := make_sample_artifact(&plan_az, payload)!
+	defer {
+		art_az.destroy()
+	}
+	mut art_za := make_sample_artifact(&plan_za, payload)!
+	defer {
+		art_za.destroy()
+	}
+	ts := clock.new_timestamp(1700000000, 0, 0, .utc_z, 0, .manual)!
+	mut man_az := build_manifest(&plan_az, &art_az, 'https://artifacts.example/perm-app', ts,
+		art_manifest_limits())!
+	defer {
+		man_az.destroy()
+	}
+	mut man_za := build_manifest(&plan_za, &art_za, 'https://artifacts.example/perm-app', ts,
+		art_manifest_limits())!
+	defer {
+		man_za.destroy()
+	}
+	assert man_az.reproducibility_digest().equal(man_za.reproducibility_digest())
+	assert man_az.manifest_digest().equal(man_za.manifest_digest())
+
+	mut spdx_az := export_sbom(&man_az, .spdx_2_3_json, art_sbom_limits())!
+	defer {
+		spdx_az.destroy()
+	}
+	mut spdx_za := export_sbom(&man_za, .spdx_2_3_json, art_sbom_limits())!
+	defer {
+		spdx_za.destroy()
+	}
+	assert spdx_az.digest().equal(spdx_za.digest())
+	assert spdx_az.json_bytes() == spdx_za.json_bytes()
+
+	mut cdx_az := export_sbom(&man_az, .cyclonedx_1_5_json, art_sbom_limits())!
+	defer {
+		cdx_az.destroy()
+	}
+	mut cdx_za := export_sbom(&man_za, .cyclonedx_1_5_json, art_sbom_limits())!
+	defer {
+		cdx_za.destroy()
+	}
+	assert cdx_az.digest().equal(cdx_za.digest())
+	assert cdx_az.json_bytes() == cdx_za.json_bytes()
+
+	mut prov_az := create_provenance(&man_az, 'builder://ci', 'inv-p', SignatureReceipt{
+		subject_digest: man_az.artifact_digest()
+		status:         .verified_by_external_verifier
+	}, ReproReceipt{
+		subject_digest: man_az.artifact_digest()
+		status:         .reproduced_match
+	})!
+	defer {
+		prov_az.destroy()
+	}
+	mut prov_za := create_provenance(&man_za, 'builder://ci', 'inv-p', SignatureReceipt{
+		subject_digest: man_za.artifact_digest()
+		status:         .verified_by_external_verifier
+	}, ReproReceipt{
+		subject_digest: man_za.artifact_digest()
+		status:         .reproduced_match
+	})!
+	defer {
+		prov_za.destroy()
+	}
+	slsa_az := prov_az.export_slsa_json(art_sbom_limits())!
+	defer {
+		unsafe { slsa_az.free() }
+	}
+	slsa_za := prov_za.export_slsa_json(art_sbom_limits())!
+	defer {
+		unsafe { slsa_za.free() }
+	}
+	assert slsa_az == slsa_za
+}

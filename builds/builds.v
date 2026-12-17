@@ -733,20 +733,40 @@ pub fn (mut c BuildCache) put(art &BuildArtifact) ! {
 	}
 }
 
+fn checked_encoded_frame_len(name_len int, path_len int, payload_len int) !(int, int) {
+	if name_len <= 0 || path_len <= 0 || payload_len < 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid artifact metadata or payload length')
+	}
+	if u64(name_len) > max_cache_metadata_bytes
+		|| u64(path_len) > max_cache_metadata_bytes - u64(name_len) {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'artifact metadata exceeds max_cache_metadata_bytes')
+	}
+	if u64(payload_len) > u64(max_u32) {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'artifact payload exceeds u32 frame length')
+	}
+	inner_u64 := u64(84) + u64(name_len) + u64(path_len) + u64(payload_len)
+	if inner_u64 > u64(max_u32) {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'encoded entry inner length exceeds u32 codec frame header')
+	}
+	overhead_u64 := u64(codec.frame_header_bytes) + u64(codec.frame_checksum_bytes)
+	if inner_u64 > u64(max_int) - overhead_u64 {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'encoded entry length exceeds representable int')
+	}
+	return int(inner_u64), int(inner_u64 + overhead_u64)
+}
+
 // encode_entry_into serializes art into a CRC32C-framed codec wire buffer without reallocating dst.
 // Validates dst.len before writing; leaves dst untouched on err_buffer_too_small.
 pub fn encode_entry_into(art &BuildArtifact, mut dst []u8) !int {
 	if !art.is_valid() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized artifact')
 	}
-	if !art.key.is_valid() || !art.art_digest.is_valid() || u64(art.payload.len) != art.size {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'artifact has invalid key, digest, or size')
+	if !art.key.is_valid() || !art.art_digest.is_valid() || u64(art.payload.len) != art.size
+		|| art.art_name == '' || art.art_path == '' {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'artifact has invalid key, digest, metadata, or size')
 	}
-	if u64(art.art_name.len) + u64(art.art_path.len) > max_cache_metadata_bytes {
-		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'artifact metadata exceeds max_cache_metadata_bytes')
-	}
-	inner_len := 84 + art.art_name.len + art.art_path.len + art.payload.len
-	total_len := codec.frame_header_bytes + inner_len + codec.frame_checksum_bytes
+	inner_len, total_len := checked_encoded_frame_len(art.art_name.len, art.art_path.len,
+		art.payload.len)!
 	if dst.len < total_len {
 		return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer too small for encoded entry')
 	}
@@ -840,15 +860,15 @@ pub fn decode_entry(wire []u8, max_bytes u64) !BuildArtifact {
 	mut pos := 72
 	name_len := int(read_u32_le(p, pos))
 	pos += 4
-	if name_len < 0 || pos + name_len + 4 > p.len {
-		return errors.new_literal(err_digest_mismatch, .corrupt, 'truncated entry name')
+	if name_len <= 0 || name_len > p.len - pos - 4 {
+		return errors.new_literal(err_digest_mismatch, .corrupt, 'empty or truncated entry name')
 	}
 	name_slice := p[pos..pos + name_len]
 	pos += name_len
 	path_len := int(read_u32_le(p, pos))
 	pos += 4
-	if path_len < 0 || pos + path_len + 4 > p.len {
-		return errors.new_literal(err_digest_mismatch, .corrupt, 'truncated entry path')
+	if path_len <= 0 || path_len > p.len - pos - 4 {
+		return errors.new_literal(err_digest_mismatch, .corrupt, 'empty or truncated entry path')
 	}
 	path_slice := p[pos..pos + path_len]
 	pos += path_len
@@ -861,7 +881,7 @@ pub fn decode_entry(wire []u8, max_bytes u64) !BuildArtifact {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'decoded payload exceeds max_bytes')
 	}
 	payload_len := int(payload_len_u32)
-	if payload_len < 0 || pos + payload_len != p.len {
+	if payload_len < 0 || payload_len != p.len - pos {
 		return errors.new_literal(err_digest_mismatch, .corrupt, 'invalid payload length or trailing bytes in entry')
 	}
 	payload_slice := p[pos..pos + payload_len]

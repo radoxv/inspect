@@ -543,3 +543,266 @@ fn test_all_four_for_loop_forms_trigger_loop_allocation_risk() {
 	}
 	assert loop_risk_count == 4
 }
+
+fn test_cross_module_struct_name_collision_destroy_and_auto_owning() {
+	// Case 1: module a has owning Buf WITHOUT destroy(); module b has Buf WITH destroy().
+	// Must still flag module a's Buf as missing_destroy_method.
+	f1 := [
+		inspect.SourceInput{
+			path:    'a/a.v'
+			content: 'module a\n\nstruct Buf {\n\tdata []u8\n}\n'
+		},
+		inspect.SourceInput{
+			path:    'b/b.v'
+			content: 'module b\n\nstruct Buf {\n\tx int\n}\n\nfn (mut b Buf) destroy() {\n}\n'
+		},
+	]
+	mut p1 := inspect.parse_project(make_pin(), f1, make_limits()) or { panic(err) }
+	unsafe { f1.free() }
+	defer {
+		p1.destroy()
+	}
+	rule := OwnershipRule{
+		id:                'auto-owner-cross-mod'
+		model:             .gc_none_manual
+		destroy_policy:    .require_destroy
+		callback_policy:   .flag_unknown
+		owning_type_names: []string{}
+		view_type_names:   []string{}
+	}
+	mut r1 := audit(&p1, rule, default_audit_limits()) or { panic(err) }
+	defer {
+		r1.destroy()
+	}
+	assert !r1.passed()
+	assert r1.finding_count() == 1
+	rf1 := r1.finding_at(0) or { panic(err) }
+	a_buf1 := p1.find_decl('a', '', 'Buf') or {
+		assert false
+		return
+	}
+	assert rf1.kind == .missing_destroy_method
+	assert rf1.symbol == 'Buf'
+	assert rf1.decl_id == a_buf1.id
+	assert rf1.span.file_index == a_buf1.file_index
+
+	// Case 2: module a has owning Buf (no destroy); module b has plain scalar Buf (no destroy).
+	// Must flag ONLY module a's Buf (exact decl_id & file_index).
+	f2 := [
+		inspect.SourceInput{
+			path:    'a/a.v'
+			content: 'module a\n\nstruct Buf {\n\tdata []u8\n}\n'
+		},
+		inspect.SourceInput{
+			path:    'b/b.v'
+			content: 'module b\n\nstruct Buf {\n\tx int\n}\n'
+		},
+	]
+	mut p2 := inspect.parse_project(make_pin(), f2, make_limits()) or { panic(err) }
+	unsafe { f2.free() }
+	defer {
+		p2.destroy()
+	}
+	mut r2 := audit(&p2, rule, default_audit_limits()) or { panic(err) }
+	defer {
+		r2.destroy()
+	}
+	assert !r2.passed()
+	assert r2.finding_count() == 1
+	rf2 := r2.finding_at(0) or { panic(err) }
+	a_buf2 := p2.find_decl('a', '', 'Buf') or {
+		assert false
+		return
+	}
+	assert rf2.kind == .missing_destroy_method
+	assert rf2.symbol == 'Buf'
+	assert rf2.decl_id == a_buf2.id
+	assert rf2.span.file_index == a_buf2.file_index
+
+	// Case 3: homonymous modules in different directories (x/util vs y/util both `module util`).
+	// y/util's Buf.destroy() must NOT suppress x/util's missing destroy().
+	f3 := [
+		inspect.SourceInput{
+			path:    'x/util/buf.v'
+			content: 'module util\n\nstruct Buf {\n\tdata []u8\n}\n'
+		},
+		inspect.SourceInput{
+			path:    'y/util/buf.v'
+			content: 'module util\n\nstruct Buf {\n\tx int\n}\n\nfn (mut b Buf) destroy() {\n}\n'
+		},
+	]
+	mut p3 := inspect.parse_project(make_pin(), f3, make_limits()) or { panic(err) }
+	unsafe { f3.free() }
+	defer {
+		p3.destroy()
+	}
+	mut r3 := audit(&p3, rule, default_audit_limits()) or { panic(err) }
+	defer {
+		r3.destroy()
+	}
+	assert !r3.passed()
+	assert r3.finding_count() == 1
+	rf3 := r3.finding_at(0) or { panic(err) }
+	mut x_buf_id := -1
+	mut x_file_idx := -1
+	for di in 0 .. p3.decl_count() {
+		d := p3.decl_at(di) or { panic(err) }
+		fl := p3.file_at(d.file_index) or { panic(err) }
+		if fl.path == 'x/util/buf.v' && d.kind == .struct_decl && d.name == 'Buf' {
+			x_buf_id = d.id
+			x_file_idx = d.file_index
+			break
+		}
+	}
+	assert x_buf_id >= 0
+	assert rf3.kind == .missing_destroy_method
+	assert rf3.decl_id == x_buf_id
+	assert rf3.span.file_index == x_file_idx
+
+	// Case 4: unified explicit view_type_names ('a.Borrowed'), unqualified owning_type_names
+	// ('Handle' matching qualified a.Handle), and aliased import auto_owning ('import a as aa').
+	f4 := [
+		inspect.SourceInput{
+			path:    'a/a.v'
+			content: 'module a\n\npub struct Borrowed {\n\tx int\n}\n\npub struct Handle {\n\tx int\n}\n\npub struct AutoBuf {\n\tdata []u8\n}\n\npub fn (mut h Handle) destroy() {}\npub fn (mut b AutoBuf) destroy() {}\n\npub fn get() Borrowed {\n\treturn Borrowed{}\n}\n'
+		},
+		inspect.SourceInput{
+			path:    'app/main.v'
+			content: 'module app\n\nimport a as aa\n\nfn use_all(h aa.Handle, b aa.AutoBuf) {\n\tc1 := h\n\tc2 := b\n\t_ = c1\n\t_ = c2\n}\n'
+		},
+	]
+	mut p4 := inspect.parse_project(make_pin(), f4, make_limits()) or { panic(err) }
+	unsafe { f4.free() }
+	defer {
+		p4.destroy()
+	}
+	own4 := ['Handle']
+	view4 := ['a.Borrowed']
+	defer {
+		unsafe {
+			(&array(&own4)).free()
+			(&array(&view4)).free()
+		}
+	}
+	rule4 := OwnershipRule{
+		id:                'unified-qual'
+		model:             .gc_none_manual
+		destroy_policy:    .require_destroy
+		callback_policy:   .flag_unknown
+		owning_type_names: own4
+		view_type_names:   view4
+	}
+	mut r4 := audit(&p4, rule4, default_audit_limits()) or { panic(err) }
+	defer {
+		r4.destroy()
+	}
+	mut saw_view := false
+	mut saw_c1 := false
+	mut saw_c2 := false
+	for fi in 0 .. r4.finding_count() {
+		f := r4.finding_at(fi) or { panic(err) }
+		if f.kind == .view_escape_risk && f.symbol == 'Borrowed' {
+			saw_view = true
+		} else if f.kind == .shallow_copy_owned && f.symbol == 'c1' {
+			saw_c1 = true
+		} else if f.kind == .shallow_copy_owned && f.symbol == 'c2' {
+			saw_c2 = true
+		}
+	}
+	assert saw_view && saw_c1 && saw_c2
+
+	// Case 5: absent imported module (import z.util when only x/util exists) and drive-relative
+	// parent-escaped files (C:../util.v, C:../../util/util.v) must NOT bind auto_owning Buf.
+	for bad_util_path in ['x/util/buf.v', 'C:../util.v', 'C:../../util/util.v'] {
+		f5 := [
+			inspect.SourceInput{
+				path:    bad_util_path
+				content: 'module util\n\npub struct Buf {\n\tdata []u8\n}\n\npub fn (mut b Buf) destroy() {}\n'
+			},
+			inspect.SourceInput{
+				path:    'app/main.v'
+				content: 'module app\n\nimport z.util\n\nfn run(b util.Buf) {\n\tcopied := b\n\t_ = copied\n}\n'
+			},
+		]
+		mut p5 := inspect.parse_project(make_pin(), f5, make_limits()) or { panic(err) }
+		unsafe { f5.free() }
+		mut r5 := audit(&p5, rule, default_audit_limits()) or {
+			p5.destroy()
+			panic(err)
+		}
+		assert r5.passed()
+		r5.destroy()
+		p5.destroy()
+	}
+
+	// Case 6: suffix-resolved import ('src/x/util' imported as 'x.util as xu') with explicit
+	// qualified rule 'x.util.Handle' AND alias-spelled explicit rule 'xu.BorrowedSlice'
+	// (no 'View' suffix, so removing the explicit rule MUST eliminate the view_escape_risk).
+	f6 := [
+		inspect.SourceInput{
+			path:    'src/x/util/handle.v'
+			content: 'module util\n\npub struct Handle {\n\tx int\n}\n\npub struct BorrowedSlice {\n\tx int\n}\n'
+		},
+		inspect.SourceInput{
+			path:    'app/main.v'
+			content: 'module app\n\nimport x.util as xu\n\nfn use_h(h xu.Handle) xu.BorrowedSlice {\n\tc := h\n\t_ = c\n\treturn xu.BorrowedSlice{}\n}\n'
+		},
+	]
+	mut p6 := inspect.parse_project(make_pin(), f6, make_limits()) or { panic(err) }
+	unsafe { f6.free() }
+	defer {
+		p6.destroy()
+	}
+	own6 := ['x.util.Handle']
+	view6 := ['xu.BorrowedSlice']
+	defer {
+		unsafe {
+			(&array(&own6)).free()
+			(&array(&view6)).free()
+		}
+	}
+	rule6 := OwnershipRule{
+		id:                'suffix-and-alias'
+		model:             .gc_none_manual
+		destroy_policy:    .require_destroy
+		callback_policy:   .flag_unknown
+		owning_type_names: own6
+		view_type_names:   view6
+	}
+	mut r6 := audit(&p6, rule6, default_audit_limits()) or { panic(err) }
+	defer {
+		r6.destroy()
+	}
+	mut saw_missing_h := false
+	mut saw_copy_h := false
+	mut saw_alias_view := false
+	for fi in 0 .. r6.finding_count() {
+		f := r6.finding_at(fi) or { panic(err) }
+		if f.kind == .missing_destroy_method && f.symbol == 'Handle' {
+			saw_missing_h = true
+		} else if f.kind == .shallow_copy_owned && f.symbol == 'c' {
+			saw_copy_h = true
+		} else if f.kind == .view_escape_risk && f.symbol == 'xu.BorrowedSlice' {
+			saw_alias_view = true
+		}
+	}
+	assert saw_missing_h && saw_copy_h && saw_alias_view
+
+	// Removing 'xu.BorrowedSlice' from view_type_names eliminates the view_escape_risk finding.
+	rule6_no_view := OwnershipRule{
+		id:                'suffix-no-view'
+		model:             .gc_none_manual
+		destroy_policy:    .require_destroy
+		callback_policy:   .flag_unknown
+		owning_type_names: own6
+		view_type_names:   []string{}
+	}
+	mut r6_nv := audit(&p6, rule6_no_view, default_audit_limits()) or { panic(err) }
+	defer {
+		r6_nv.destroy()
+	}
+	for fi in 0 .. r6_nv.finding_count() {
+		f := r6_nv.finding_at(fi) or { panic(err) }
+		assert f.kind != .view_escape_risk
+	}
+}

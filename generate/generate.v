@@ -114,36 +114,256 @@ pub fn (mut r GenerateResult) destroy() {
 }
 
 struct ByteWriter {
-	counting bool
+	counting  bool
+	has_limit bool
+	max_bytes u64
 mut:
-	buf []u8
-	pos int
+	buf      []u8
+	pos      u64
+	exceeded bool
 }
 
 fn (mut w ByteWriter) write_u8(b u8) {
+	if w.exceeded {
+		return
+	}
+	if w.has_limit && (w.max_bytes == 0 || w.pos > w.max_bytes - 1) {
+		w.exceeded = true
+		return
+	}
+	// Reserve 1 byte for bytestr() NUL terminator (malloc_noscan(len + 1) takes signed int).
+	max_write := u64(max_int) - 1
+	if w.pos >= max_write {
+		w.exceeded = true
+		return
+	}
 	if !w.counting {
-		w.buf[w.pos] = b
+		w.buf[int(w.pos)] = b
 	}
 	w.pos++
 }
 
 fn (mut w ByteWriter) write_str(s string) {
+	if w.exceeded {
+		return
+	}
+	slen := u64(s.len)
+	if w.has_limit && (slen > w.max_bytes || w.pos > w.max_bytes - slen) {
+		w.exceeded = true
+		return
+	}
+	max_write := u64(max_int) - 1
+	if slen > max_write || w.pos > max_write - slen {
+		w.exceeded = true
+		return
+	}
 	if !w.counting {
+		base := int(w.pos)
 		for i in 0 .. s.len {
-			w.buf[w.pos + i] = s[i]
+			w.buf[base + i] = s[i]
 		}
 	}
-	w.pos += s.len
+	w.pos += slen
 }
 
 fn (mut w ByteWriter) write_sanitized_ident(s string) {
 	for i in 0 .. s.len {
+		if w.exceeded {
+			return
+		}
+		w.write_u8(sanitize_ident_byte(s[i]))
+	}
+}
+
+@[inline]
+fn sanitize_ident_byte(b u8) u8 {
+	is_alnum := (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`)
+	return if is_alnum || b == `_` { b } else { `_` }
+}
+
+fn sanitized_eq(s string, lit string) bool {
+	if s.len != lit.len {
+		return false
+	}
+	for i in 0 .. lit.len {
+		if sanitize_ident_byte(s[i]) != lit[i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn sanitized_starts_with(s string, prefix string) bool {
+	if s.len < prefix.len {
+		return false
+	}
+	for i in 0 .. prefix.len {
+		if sanitize_ident_byte(s[i]) != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn sanitized_ends_with(s string, suffix string) bool {
+	if s.len < suffix.len {
+		return false
+	}
+	off := s.len - suffix.len
+	for i in 0 .. suffix.len {
+		if sanitize_ident_byte(s[off + i]) != suffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_reserved_c_ident(s string, file_scope bool) bool {
+	if s == '' {
+		return true
+	}
+	b0 := sanitize_ident_byte(s[0])
+	if b0 >= `0` && b0 <= `9` {
+		return true
+	}
+	// C11 7.1.3 reserves '__*' and '_[A-Z]*' in all scopes, and leading '_' at file scope.
+	if b0 == `_` {
+		if file_scope || s.len == 1 {
+			return true
+		}
+		b1 := sanitize_ident_byte(s[1])
+		if b1 == `_` || (b1 >= `A` && b1 <= `Z`) {
+			return true
+		}
+	}
+	// Standard <stdint.h> width-parameterized types and limit/constant macros.
+	if (sanitized_starts_with(s, 'int') || sanitized_starts_with(s, 'uint'))
+		&& sanitized_ends_with(s, '_t') {
+		return true
+	}
+	if (sanitized_starts_with(s, 'INT') || sanitized_starts_with(s, 'UINT'))
+		&& (sanitized_ends_with(s, '_MIN') || sanitized_ends_with(s, '_MAX')
+			|| sanitized_ends_with(s, '_C')) {
+		return true
+	}
+	// C11 keywords and <stddef.h>/<stdint.h> standard identifiers only (preserves legal C11
+	// member names such as type, string, _pad, map, in, is, lock, match, select).
+	return sanitized_eq(s, 'auto') || sanitized_eq(s, 'break') || sanitized_eq(s, 'case')
+		|| sanitized_eq(s, 'char') || sanitized_eq(s, 'const') || sanitized_eq(s, 'continue')
+		|| sanitized_eq(s, 'default') || sanitized_eq(s, 'do') || sanitized_eq(s, 'double')
+		|| sanitized_eq(s, 'else') || sanitized_eq(s, 'enum') || sanitized_eq(s, 'extern')
+		|| sanitized_eq(s, 'float') || sanitized_eq(s, 'for') || sanitized_eq(s, 'goto')
+		|| sanitized_eq(s, 'if') || sanitized_eq(s, 'inline') || sanitized_eq(s, 'int')
+		|| sanitized_eq(s, 'long') || sanitized_eq(s, 'register') || sanitized_eq(s, 'restrict')
+		|| sanitized_eq(s, 'return') || sanitized_eq(s, 'short') || sanitized_eq(s, 'signed')
+		|| sanitized_eq(s, 'sizeof') || sanitized_eq(s, 'static') || sanitized_eq(s, 'struct')
+		|| sanitized_eq(s, 'switch') || sanitized_eq(s, 'typedef') || sanitized_eq(s, 'union')
+		|| sanitized_eq(s, 'unsigned') || sanitized_eq(s, 'void') || sanitized_eq(s, 'volatile')
+		|| sanitized_eq(s, 'while') || sanitized_eq(s, 'NULL') || sanitized_eq(s, 'offsetof')
+		|| sanitized_eq(s, 'size_t') || sanitized_eq(s, 'ptrdiff_t')
+		|| sanitized_eq(s, 'max_align_t') || sanitized_eq(s, 'wchar_t')
+		|| sanitized_eq(s, 'SIZE_MAX') || sanitized_eq(s, 'PTRDIFF_MIN')
+		|| sanitized_eq(s, 'PTRDIFF_MAX') || sanitized_eq(s, 'SIG_ATOMIC_MIN')
+		|| sanitized_eq(s, 'SIG_ATOMIC_MAX') || sanitized_eq(s, 'WCHAR_MIN')
+		|| sanitized_eq(s, 'WCHAR_MAX') || sanitized_eq(s, 'WINT_MIN')
+		|| sanitized_eq(s, 'WINT_MAX')
+}
+
+fn is_v_keyword_sanitized(s string) bool {
+	return sanitized_eq(s, 'as') || sanitized_eq(s, 'asm') || sanitized_eq(s, 'assert')
+		|| sanitized_eq(s, 'atomic') || sanitized_eq(s, 'break') || sanitized_eq(s, 'const')
+		|| sanitized_eq(s, 'continue') || sanitized_eq(s, 'defer') || sanitized_eq(s, 'else')
+		|| sanitized_eq(s, 'enum') || sanitized_eq(s, 'false') || sanitized_eq(s, 'fn')
+		|| sanitized_eq(s, 'for') || sanitized_eq(s, 'go') || sanitized_eq(s, 'goto')
+		|| sanitized_eq(s, 'if') || sanitized_eq(s, 'import') || sanitized_eq(s, 'in')
+		|| sanitized_eq(s, 'interface') || sanitized_eq(s, 'is') || sanitized_eq(s, 'isreftype')
+		|| sanitized_eq(s, 'lock') || sanitized_eq(s, 'match') || sanitized_eq(s, 'module')
+		|| sanitized_eq(s, 'mut') || sanitized_eq(s, 'nil') || sanitized_eq(s, 'none')
+		|| sanitized_eq(s, 'or') || sanitized_eq(s, 'pub') || sanitized_eq(s, 'return')
+		|| sanitized_eq(s, 'rlock') || sanitized_eq(s, 'select') || sanitized_eq(s, 'shared')
+		|| sanitized_eq(s, 'sizeof') || sanitized_eq(s, 'spawn') || sanitized_eq(s, 'static')
+		|| sanitized_eq(s, 'struct') || sanitized_eq(s, 'true') || sanitized_eq(s, 'type')
+		|| sanitized_eq(s, 'typeof') || sanitized_eq(s, 'union') || sanitized_eq(s, 'unsafe')
+		|| sanitized_eq(s, 'volatile')
+}
+
+fn c_ident_len(s string, file_scope bool) int {
+	if s == '' {
+		return 8
+	}
+	if is_reserved_c_ident(s, file_scope) {
+		return 3 + s.len
+	}
+	return s.len
+}
+
+fn c_ident_byte_at(s string, file_scope bool, idx int) u8 {
+	if s == '' {
+		return 'id_empty'[idx]
+	}
+	if is_reserved_c_ident(s, file_scope) {
+		if idx < 3 {
+			return 'id_'[idx]
+		}
+		return sanitize_ident_byte(s[idx - 3])
+	}
+	return sanitize_ident_byte(s[idx])
+}
+
+fn c_ident_equal(a string, b string, file_scope bool) bool {
+	la := c_ident_len(a, file_scope)
+	if la != c_ident_len(b, file_scope) {
+		return false
+	}
+	for i in 0 .. la {
+		if c_ident_byte_at(a, file_scope, i) != c_ident_byte_at(b, file_scope, i) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (mut w ByteWriter) write_c_ident(s string, file_scope bool) {
+	if s == '' {
+		w.write_str('id_empty')
+		return
+	}
+	if is_reserved_c_ident(s, file_scope) {
+		w.write_str('id_')
+	}
+	w.write_sanitized_ident(s)
+}
+
+fn (mut w ByteWriter) write_v_ffi_field_ident(s string) {
+	if s == '' {
+		w.write_str('id_empty')
+		return
+	}
+	if is_reserved_c_ident(s, false) {
+		w.write_str('id_')
+		w.write_sanitized_ident(s)
+		return
+	}
+	if is_v_keyword_sanitized(s) {
+		w.write_u8(`@`)
+	}
+	w.write_sanitized_ident(s)
+}
+
+fn (mut w ByteWriter) write_comment_safe(s string) {
+	for i in 0 .. s.len {
+		if w.exceeded {
+			return
+		}
 		b := s[i]
-		is_alnum := (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`)
-		if is_alnum || b == `_` {
-			w.write_u8(b)
-		} else {
+		if b == `\n` || b == `\r` {
+			w.write_u8(` `)
+		} else if b == `*` && i + 1 < s.len && s[i + 1] == `/` {
 			w.write_u8(`_`)
+		} else if b == `/` && i + 1 < s.len && s[i + 1] == `*` {
+			w.write_u8(`_`)
+		} else {
+			w.write_u8(b)
 		}
 	}
 }
@@ -174,7 +394,10 @@ fn (mut w ByteWriter) write_u64_hex16(v u64) {
 	}
 }
 
-fn build_lower_filename(name string, suffix string) string {
+fn build_lower_filename(name string, suffix string) !string {
+	if suffix.len > (max_int - 1) - name.len {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'generated filename length exceeds int')
+	}
 	mut buf := []u8{len: name.len + suffix.len, cap: name.len + suffix.len}
 	defer {
 		unsafe { buf.free() }
@@ -304,7 +527,7 @@ fn write_c_header(mut w ByteWriter, s &schema.Schema, lay &layout.Layout, fp_u64
 	w.write_str('/* Generated by inspect.generate ')
 	w.write_str(inspect.version)
 	w.write_str(' */\n/* schema: ')
-	w.write_str(sname)
+	w.write_comment_safe(sname)
 	w.write_str(' v')
 	w.write_u64_dec(u64(ver.major))
 	w.write_u8(`.`)
@@ -314,36 +537,42 @@ fn write_c_header(mut w ByteWriter, s &schema.Schema, lay &layout.Layout, fp_u64
 	w.write_str(' fingerprint=0x')
 	w.write_u64_hex16(fp_u64)
 	w.write_str(' */\n#pragma once\n#include <stddef.h>\n#include <stdint.h>\n\ntypedef struct ')
-	w.write_sanitized_ident(sname)
+	w.write_c_ident(sname, true)
 	w.write_str(' {\n')
 	fc := s.field_count()
 	for i in 0 .. fc {
+		if w.exceeded {
+			return
+		}
 		fv := s.field_at(i)!
 		info := scalar_abi_info(fv.kind)!
 		w.write_str('    ')
 		w.write_str(info.c_type)
 		w.write_u8(` `)
-		w.write_sanitized_ident(fv.name)
+		w.write_c_ident(fv.name, false)
 		w.write_str(';\n')
 	}
 	w.write_str('} ')
-	w.write_sanitized_ident(sname)
+	w.write_c_ident(sname, true)
 	w.write_str(';\n\n_Static_assert(sizeof(')
-	w.write_sanitized_ident(sname)
+	w.write_c_ident(sname, true)
 	w.write_str(') == ')
 	w.write_u64_dec(lay.size_bytes())
 	w.write_str(', "abi size mismatch");\n_Static_assert(_Alignof(')
-	w.write_sanitized_ident(sname)
+	w.write_c_ident(sname, true)
 	w.write_str(') == ')
 	w.write_u64_dec(lay.alignment())
 	w.write_str(', "abi alignment mismatch");\n')
 	for i in 0 .. fc {
+		if w.exceeded {
+			return
+		}
 		fv := s.field_at(i)!
 		off := lay.field_offset(i)!
 		w.write_str('_Static_assert(offsetof(')
-		w.write_sanitized_ident(sname)
+		w.write_c_ident(sname, true)
 		w.write_str(', ')
-		w.write_sanitized_ident(fv.name)
+		w.write_c_ident(fv.name, false)
 		w.write_str(') == ')
 		w.write_u64_dec(off)
 		w.write_str(', "abi field offset mismatch");\n')
@@ -356,7 +585,7 @@ fn write_v_ffi_wrapper(mut w ByteWriter, s &schema.Schema, lay &layout.Layout, f
 	w.write_str('// Generated by inspect.generate ')
 	w.write_str(inspect.version)
 	w.write_str('\n// schema: ')
-	w.write_str(sname)
+	w.write_comment_safe(sname)
 	w.write_str(' v')
 	w.write_u64_dec(u64(ver.major))
 	w.write_u8(`.`)
@@ -370,15 +599,18 @@ fn write_v_ffi_wrapper(mut w ByteWriter, s &schema.Schema, lay &layout.Layout, f
 	w.write_str(' abi_align=')
 	w.write_u64_dec(lay.alignment())
 	w.write_str('\nmodule ffi\n\n@[typedef]\npub struct C.')
-	w.write_sanitized_ident(sname)
+	w.write_c_ident(sname, true)
 	w.write_str(' {\npub mut:\n')
 	fc := s.field_count()
 	for i in 0 .. fc {
+		if w.exceeded {
+			return
+		}
 		fv := s.field_at(i)!
 		info := scalar_abi_info(fv.kind)!
 		off := lay.field_offset(i)!
 		w.write_u8(`\t`)
-		w.write_sanitized_ident(fv.name)
+		w.write_v_ffi_field_ident(fv.name)
 		w.write_u8(` `)
 		w.write_str(info.v_type)
 		w.write_str(' // offset=')
@@ -419,7 +651,11 @@ fn compute_schema_source_digest(s &schema.Schema, fp_u64 u64) !inspect.Digest {
 		counting: true
 	}
 	write_schema_digest_input(mut w, s, sname, ver, fp_u64, fc)!
-	mut buf := []u8{len: w.pos, cap: w.pos}
+	if w.exceeded || w.pos > u64(max_int) {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'schema digest input exceeds representable int')
+	}
+	out_len := int(w.pos)
+	mut buf := []u8{len: out_len, cap: out_len}
 	defer {
 		unsafe { buf.free() }
 	}
@@ -460,6 +696,15 @@ pub fn generate_bindings(s &schema.Schema, target TargetLang, limits GenerateLim
 			return errors.new_literal(err_uninitialized, .invalid_input, 'failed to read schema field')
 		}
 		info := scalar_abi_info(fv.kind)!
+		for j in 0 .. i {
+			prev := s.field_at(j) or {
+				errors.destroy_error(err)
+				return errors.new_literal(err_uninitialized, .invalid_input, 'failed to read schema field')
+			}
+			if c_ident_equal(prev.name, fv.name, false) {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'duplicate sanitized field identifier in schema')
+			}
+		}
 		layout_fields << layout.FieldSpec{
 			size:  info.size
 			align: info.align
@@ -480,18 +725,21 @@ pub fn generate_bindings(s &schema.Schema, target TargetLang, limits GenerateLim
 	}
 
 	mut w := ByteWriter{
-		counting: true
+		counting:  true
+		has_limit: true
+		max_bytes: limits.max_output_bytes
 	}
 	if target == .c_header {
 		write_c_header(mut w, s, &lay, fp_u64)!
 	} else {
 		write_v_ffi_wrapper(mut w, s, &lay, fp_u64)!
 	}
-	if u64(w.pos) > limits.max_output_bytes {
+	if w.exceeded || w.pos > limits.max_output_bytes || w.pos >= u64(max_int) {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'generated bindings exceed max_output_bytes')
 	}
 
-	mut buf := []u8{len: w.pos, cap: w.pos}
+	out_len := int(w.pos)
+	mut buf := []u8{len: out_len, cap: out_len}
 	defer {
 		unsafe { buf.free() }
 	}
@@ -508,9 +756,9 @@ pub fn generate_bindings(s &schema.Schema, target TargetLang, limits GenerateLim
 	content_digest := inspect.sha256_bytes(buf)
 	source_digest := compute_schema_source_digest(s, fp_u64)!
 	path := if target == .c_header {
-		build_lower_filename(s.name(), '_abi.h')
+		build_lower_filename(s.name(), '_abi.h')!
 	} else {
-		build_lower_filename(s.name(), '_ffi.v')
+		build_lower_filename(s.name(), '_ffi.v')!
 	}
 	content := buf.bytestr()
 
@@ -541,6 +789,9 @@ fn write_test_skeleton(mut w ByteWriter, surface &api.ApiSurface, surf_hex strin
 	w.write_str('\n// DISCLAIMER: Generated boundary/zero-value test skeletons do NOT establish complete coverage.\nmodule test_skeleton\n')
 	sc := surface.symbol_count()
 	for i in 0 .. sc {
+		if w.exceeded {
+			return
+		}
 		sym := surface.symbol_at(i)!
 		w.write_str('\nfn test_')
 		w.write_sanitized_ident(sym.module_name)
@@ -579,14 +830,17 @@ pub fn generate_tests(surface &api.ApiSurface, limits GenerateLimits) !GenerateR
 	}
 
 	mut w := ByteWriter{
-		counting: true
+		counting:  true
+		has_limit: true
+		max_bytes: limits.max_output_bytes
 	}
 	write_test_skeleton(mut w, surface, surf_hex)!
-	if u64(w.pos) > limits.max_output_bytes {
+	if w.exceeded || w.pos > limits.max_output_bytes || w.pos >= u64(max_int) {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'generated tests exceed max_output_bytes')
 	}
 
-	mut buf := []u8{len: w.pos, cap: w.pos}
+	out_len := int(w.pos)
+	mut buf := []u8{len: out_len, cap: out_len}
 	defer {
 		unsafe { buf.free() }
 	}
@@ -660,6 +914,9 @@ fn write_markdown_docs(mut w ByteWriter, surface &api.ApiSurface, module_title s
 	w.write_str('\n\n| Kind | Name | Receiver | Return | Doc | Alloc | Concurrency |\n| --- | --- | --- | --- | --- | --- | --- |\n')
 	sc := surface.symbol_count()
 	for i in 0 .. sc {
+		if w.exceeded {
+			return
+		}
 		sym := surface.symbol_at(i)!
 		w.write_str('| ')
 		w.write_str(decl_kind_label(sym.kind))
@@ -711,14 +968,17 @@ pub fn generate_docs(surface &api.ApiSurface, module_title string, limits Genera
 	}
 
 	mut w := ByteWriter{
-		counting: true
+		counting:  true
+		has_limit: true
+		max_bytes: limits.max_output_bytes
 	}
 	write_markdown_docs(mut w, surface, module_title, surf_hex)!
-	if u64(w.pos) > limits.max_output_bytes {
+	if w.exceeded || w.pos > limits.max_output_bytes || w.pos >= u64(max_int) {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'generated docs exceed max_output_bytes')
 	}
 
-	mut buf := []u8{len: w.pos, cap: w.pos}
+	out_len := int(w.pos)
+	mut buf := []u8{len: out_len, cap: out_len}
 	defer {
 		unsafe { buf.free() }
 	}
@@ -729,7 +989,7 @@ pub fn generate_docs(surface &api.ApiSurface, module_title string, limits Genera
 	write_markdown_docs(mut w2, surface, module_title, surf_hex)!
 
 	content_digest := inspect.sha256_bytes(buf)
-	path := build_lower_filename(module_title, '_api.md')
+	path := build_lower_filename(module_title, '_api.md')!
 	content := buf.bytestr()
 	mut files := []GeneratedFile{cap: 1}
 	files << GeneratedFile{

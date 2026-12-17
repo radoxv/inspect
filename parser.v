@@ -1808,52 +1808,6 @@ fn is_interface_type(decls []Decl, type_name string) bool {
 	return false
 }
 
-fn has_declared_struct(decls []Decl, caller_mod string, type_expr string) (bool, string, string) {
-	if type_expr == '' {
-		return false, '', ''
-	}
-	mut dot_pos := -1
-	for i in 0 .. type_expr.len {
-		if type_expr[i] == `.` {
-			dot_pos = i
-			break
-		}
-	}
-	if dot_pos > 0 && dot_pos + 1 < type_expr.len {
-		mod_part := type_expr[..dot_pos]
-		name_part := type_expr[dot_pos + 1..]
-		for d in decls {
-			if d.kind == .struct_decl && d.module_name == mod_part && d.name == name_part {
-				return true, mod_part, name_part
-			}
-		}
-		unsafe {
-			mod_part.free()
-			name_part.free()
-		}
-		return false, '', ''
-	}
-	for d in decls {
-		if d.kind == .struct_decl && d.module_name == caller_mod && d.name == type_expr {
-			return true, caller_mod, type_expr
-		}
-	}
-	return false, '', ''
-}
-
-fn import_short_name(module_path string) string {
-	mut last_dot := -1
-	for i in 0 .. module_path.len {
-		if module_path[i] == `.` {
-			last_dot = i
-		}
-	}
-	if last_dot >= 0 && last_dot + 1 < module_path.len {
-		return module_path[last_dot + 1..]
-	}
-	return clone_str(module_path)
-}
-
 fn is_path_sep_parser(b u8) bool {
 	return b == `/` || b == `\\`
 }
@@ -1870,6 +1824,159 @@ fn seg_equals_parser(s string, start int, end int, target string) bool {
 	return true
 }
 
+fn is_ascii_alpha_parser(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`)
+}
+
+fn ascii_upper_parser(b u8) u8 {
+	if b >= `a` && b <= `z` {
+		return b - 32
+	}
+	return b
+}
+
+enum PathRootKindParser {
+	relative
+	posix_abs
+	win_drive_abs
+	win_drive_rel
+	unc_abs
+}
+
+struct PathSegParser {
+	start int
+	end   int
+}
+
+struct NormPathInfoParser {
+	root_kind       PathRootKindParser
+	drive_letter    u8
+	unc_end         int
+	leading_parents int
+mut:
+	segs []PathSegParser
+}
+
+fn is_dotdot_parser(s string, start int, end int) bool {
+	return end - start == 2 && s[start] == `.` && s[start + 1] == `.`
+}
+
+fn starts_with_parent_dir_parser(dir string) bool {
+	mut off := 0
+	if dir.len >= 2 && is_ascii_alpha_parser(dir[0]) && dir[1] == `:` {
+		off = 2
+	}
+	rem := dir.len - off
+	if rem == 2 && dir[off] == `.` && dir[off + 1] == `.` {
+		return true
+	}
+	return rem >= 3 && dir[off] == `.` && dir[off + 1] == `.` && dir[off + 2] == `/`
+}
+
+fn find_unc_root_end_parser(path string, dir_end int) int {
+	// Valid UNC prefix requires exactly two leading separators (not 3+, which is POSIX '/')
+	// followed by a non-empty server segment, a separator, and a non-empty share segment.
+	if dir_end < 5 || !is_path_sep_parser(path[0]) || !is_path_sep_parser(path[1])
+		|| is_path_sep_parser(path[2]) {
+		return -1
+	}
+	mut p := 2
+	for p < dir_end && !is_path_sep_parser(path[p]) {
+		p++
+	}
+	if p == 2 || p >= dir_end {
+		return -1
+	}
+	for p < dir_end && is_path_sep_parser(path[p]) {
+		p++
+	}
+	share_start := p
+	for p < dir_end && !is_path_sep_parser(path[p]) {
+		p++
+	}
+	if p == share_start {
+		return -1
+	}
+	return p
+}
+
+fn parse_norm_dir_parser(path string, dir_end int) NormPathInfoParser {
+	mut root_kind := PathRootKindParser.relative
+	mut drive_letter := u8(0)
+	mut unc_end := 0
+	mut idx := 0
+
+	if dir_end >= 2 && is_ascii_alpha_parser(path[0]) && path[1] == `:` {
+		drive_letter = ascii_upper_parser(path[0])
+		if path.len >= 3 && is_path_sep_parser(path[2]) {
+			root_kind = .win_drive_abs
+			idx = if dir_end >= 3 { 3 } else { dir_end }
+			for idx < dir_end && is_path_sep_parser(path[idx]) {
+				idx++
+			}
+		} else {
+			root_kind = .win_drive_rel
+			idx = 2
+		}
+	} else {
+		unc_end = find_unc_root_end_parser(path, dir_end)
+		if unc_end > 0 {
+			root_kind = .unc_abs
+			idx = unc_end
+			for idx < dir_end && is_path_sep_parser(path[idx]) {
+				idx++
+			}
+		} else if dir_end >= 1 && is_path_sep_parser(path[0]) {
+			root_kind = .posix_abs
+			idx = 1
+			for idx < dir_end && is_path_sep_parser(path[idx]) {
+				idx++
+			}
+		}
+	}
+
+	is_abs := root_kind in [.posix_abs, .win_drive_abs, .unc_abs]
+	mut segs := []PathSegParser{cap: 8}
+	unsafe { segs.flags.set(.noslices) }
+	mut leading_parents := 0
+
+	for idx < dir_end {
+		for idx < dir_end && is_path_sep_parser(path[idx]) {
+			idx++
+		}
+		if idx >= dir_end {
+			break
+		}
+		seg_start := idx
+		for idx < dir_end && !is_path_sep_parser(path[idx]) {
+			idx++
+		}
+		seg_end := idx
+		if seg_end - seg_start == 1 && path[seg_start] == `.` {
+			continue
+		}
+		if is_dotdot_parser(path, seg_start, seg_end) {
+			if segs.len > 0 {
+				segs.pop()
+			} else if !is_abs {
+				leading_parents++
+			}
+			continue
+		}
+		segs << PathSegParser{
+			start: seg_start
+			end:   seg_end
+		}
+	}
+	return NormPathInfoParser{
+		root_kind:       root_kind
+		drive_letter:    drive_letter
+		unc_end:         unc_end
+		leading_parents: leading_parents
+		segs:            segs
+	}
+}
+
 fn path_dir_norm(path string) string {
 	mut dir_end := -1
 	for i := path.len - 1; i >= 0; i-- {
@@ -1878,61 +1985,87 @@ fn path_dir_norm(path string) string {
 			break
 		}
 	}
-	if dir_end <= 0 {
+	if dir_end < 0 {
+		if path.len >= 2 && is_ascii_alpha_parser(path[0]) && path[1] == `:` {
+			mut dbuf := []u8{len: 2, cap: 2}
+			dbuf[0] = ascii_upper_parser(path[0])
+			dbuf[1] = `:`
+			res := dbuf.bytestr()
+			unsafe { dbuf.free() }
+			return res
+		}
 		return ''
 	}
-	mut seg_count := 0
-	mut total_len := 0
-	mut idx := 0
-	for idx < dir_end {
-		for idx < dir_end && is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		if idx >= dir_end {
-			break
-		}
-		seg_start := idx
-		for idx < dir_end && !is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		seg_end := idx
-		if seg_end - seg_start == 1 && path[seg_start] == `.` {
-			continue
-		}
-		if seg_count > 0 {
-			total_len++
-		}
-		total_len += seg_end - seg_start
-		seg_count++
+	if dir_end == 0 {
+		return clone_str('/')
 	}
-	if seg_count == 0 {
+	mut info := parse_norm_dir_parser(path, dir_end)
+	defer {
+		unsafe { info.segs.free() }
+	}
+	if info.root_kind == .relative && info.leading_parents == 0 && info.segs.len == 0 {
 		return ''
 	}
-	mut buf := []u8{cap: total_len}
-	mut wrote_any := false
-	idx = 0
-	for idx < dir_end {
-		for idx < dir_end && is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		if idx >= dir_end {
-			break
-		}
-		seg_start := idx
-		for idx < dir_end && !is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		seg_end := idx
-		if seg_end - seg_start == 1 && path[seg_start] == `.` {
-			continue
-		}
-		if wrote_any {
+	mut cap_est := 4 + info.unc_end + info.leading_parents * 3
+	for seg in info.segs {
+		cap_est += (seg.end - seg.start) + 1
+	}
+	mut buf := []u8{cap: cap_est}
+	unsafe { buf.flags.set(.noslices) }
+	mut need_sep := false
+	match info.root_kind {
+		.posix_abs {
 			buf << `/`
 		}
-		for k in seg_start .. seg_end {
+		.win_drive_abs {
+			buf << info.drive_letter
+			buf << `:`
+			buf << `/`
+		}
+		.win_drive_rel {
+			buf << info.drive_letter
+			buf << `:`
+		}
+		.unc_abs {
+			buf << `/`
+			buf << `/`
+			mut p := 2
+			for p < info.unc_end && is_path_sep_parser(path[p]) {
+				p++
+			}
+			mut prev_sep := false
+			for p < info.unc_end {
+				if is_path_sep_parser(path[p]) {
+					if !prev_sep {
+						buf << `/`
+						prev_sep = true
+					}
+				} else {
+					buf << path[p]
+					prev_sep = false
+				}
+				p++
+			}
+			need_sep = buf.len > 2
+		}
+		.relative {}
+	}
+	for _ in 0 .. info.leading_parents {
+		if need_sep {
+			buf << `/`
+		}
+		buf << `.`
+		buf << `.`
+		need_sep = true
+	}
+	for seg in info.segs {
+		if need_sep {
+			buf << `/`
+		}
+		for k in seg.start .. seg.end {
 			buf << path[k]
 		}
-		wrote_any = true
+		need_sep = true
 	}
 	res := buf.bytestr()
 	unsafe { buf.free() }
@@ -1950,62 +2083,29 @@ fn qual_module_name_parser(path string, mod_name string) string {
 	if dir_end <= 0 {
 		return clone_str(mod_name)
 	}
-	mut seg_count := 0
-	mut last_start := -1
-	mut last_end := -1
-	mut total_len := 0
-	mut idx := 0
-	for idx < dir_end {
-		for idx < dir_end && is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		if idx >= dir_end {
-			break
-		}
-		seg_start := idx
-		for idx < dir_end && !is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		seg_end := idx
-		if seg_end - seg_start == 1 && path[seg_start] == `.` {
-			continue
-		}
-		if seg_count > 0 {
-			total_len++
-		}
-		total_len += seg_end - seg_start
-		seg_count++
-		last_start = seg_start
-		last_end = seg_end
+	mut info := parse_norm_dir_parser(path, dir_end)
+	defer {
+		unsafe { info.segs.free() }
 	}
-	if seg_count < 2 || last_start < 0 || !seg_equals_parser(path, last_start, last_end, mod_name) {
+	if info.segs.len < 2 {
 		return clone_str(mod_name)
 	}
+	last := info.segs[info.segs.len - 1]
+	if !seg_equals_parser(path, last.start, last.end, mod_name) {
+		return clone_str(mod_name)
+	}
+	mut total_len := info.segs.len - 1
+	for seg in info.segs {
+		total_len += seg.end - seg.start
+	}
 	mut buf := []u8{cap: total_len}
-	mut wrote_any := false
-	idx = 0
-	for idx < dir_end {
-		for idx < dir_end && is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		if idx >= dir_end {
-			break
-		}
-		seg_start := idx
-		for idx < dir_end && !is_path_sep_parser(path[idx]) {
-			idx++
-		}
-		seg_end := idx
-		if seg_end - seg_start == 1 && path[seg_start] == `.` {
-			continue
-		}
-		if wrote_any {
+	for i, seg in info.segs {
+		if i > 0 {
 			buf << `.`
 		}
-		for k in seg_start .. seg_end {
+		for k in seg.start .. seg.end {
 			buf << path[k]
 		}
-		wrote_any = true
 	}
 	res := buf.bytestr()
 	unsafe { buf.free() }
@@ -2037,16 +2137,51 @@ fn is_dot_suffix_parser(full string, suffix string) bool {
 	return true
 }
 
-// resolve_imported_fn_decl resolves `recv_name.mth_name()` against imports in
-// caller_file_idx, returning -1 conservatively whenever multiple imports share
-// the qualifier or multiple homonymous modules/declarations could match.
-fn resolve_imported_fn_decl(files []SourceFile, file_canon []string, file_dir []string, decls []Decl, caller_file_idx int, recv_name string, mth_name string) int {
+fn imp_short_start_parser(module_path string) int {
+	mut start := 0
+	for i in 0 .. module_path.len {
+		if module_path[i] == `.` {
+			start = i + 1
+		}
+	}
+	return start
+}
+
+fn slice_eq_slice_parser(a string, a_start int, a_end int, b string, b_start int, b_end int) bool {
+	if a_end - a_start != b_end - b_start {
+		return false
+	}
+	for i in 0 .. a_end - a_start {
+		if a[a_start + i] != b[b_start + i] {
+			return false
+		}
+	}
+	return true
+}
+
+enum ImportLookupStatusParser {
+	no_import
+	resolved
+	unresolved_or_ambiguous
+}
+
+// resolve_imported_module_dir resolves an import qualifier `qual_str[q_start..q_end]`
+// in caller_file_idx to a unique (target_dir, short_module_name) borrowed from
+// file_dir/files, distinguishing `.no_import` from `.unresolved_or_ambiguous`.
+fn resolve_imported_module_dir(files []SourceFile, file_canon []string, file_dir []string, caller_file_idx int, qual_str string, q_start int, q_end int) (ImportLookupStatusParser, string, string) {
+	if caller_file_idx < 0 || caller_file_idx >= files.len {
+		return .no_import, '', ''
+	}
 	mut matched_imp_path := ''
 	mut matched_imp_count := 0
 	for imp in files[caller_file_idx].imports {
-		short_name := import_short_name(imp.module_path)
-		qual := if imp.alias != '' { imp.alias } else { short_name }
-		if qual == recv_name {
+		matched := if imp.alias != '' {
+			seg_equals_parser(qual_str, q_start, q_end, imp.alias)
+		} else {
+			ss := imp_short_start_parser(imp.module_path)
+			slice_eq_slice_parser(qual_str, q_start, q_end, imp.module_path, ss, imp.module_path.len)
+		}
+		if matched {
 			if matched_imp_count == 0 {
 				matched_imp_path = imp.module_path
 				matched_imp_count = 1
@@ -2054,30 +2189,28 @@ fn resolve_imported_fn_decl(files []SourceFile, file_canon []string, file_dir []
 				matched_imp_count++
 			}
 		}
-		unsafe { short_name.free() }
 		if matched_imp_count > 1 {
-			return -1
+			return .unresolved_or_ambiguous, '', ''
 		}
 	}
-	if matched_imp_count != 1 {
-		return -1
+	if matched_imp_count == 0 {
+		return .no_import, '', ''
 	}
 
-	short_name := import_short_name(matched_imp_path)
-	defer {
-		unsafe { short_name.free() }
-	}
+	short_start := imp_short_start_parser(matched_imp_path)
 
 	// Tier 1: exact canonical module match (e.g. `x/util/*.v` -> `x.util`).
 	mut target_dir := ''
+	mut target_mod := ''
 	mut dir_count := 0
 	for fi in 0 .. files.len {
 		if file_canon[fi] == matched_imp_path {
 			if dir_count == 0 {
 				target_dir = file_dir[fi]
+				target_mod = files[fi].module_name
 				dir_count = 1
 			} else if file_dir[fi] != target_dir {
-				return -1
+				return .unresolved_or_ambiguous, '', ''
 			}
 		}
 	}
@@ -2088,9 +2221,10 @@ fn resolve_imported_fn_decl(files []SourceFile, file_canon []string, file_dir []
 			if is_dot_suffix_parser(file_canon[fi], matched_imp_path) {
 				if dir_count == 0 {
 					target_dir = file_dir[fi]
+					target_mod = files[fi].module_name
 					dir_count = 1
 				} else if file_dir[fi] != target_dir {
-					return -1
+					return .unresolved_or_ambiguous, '', ''
 				}
 			}
 		}
@@ -2098,32 +2232,148 @@ fn resolve_imported_fn_decl(files []SourceFile, file_canon []string, file_dir []
 
 	// Tier 3: flat-file short-name fallback for dotted imports only when no
 	// file in the project declares a conflicting qualified module with the
-	// same short name and all matching files live in a single directory.
+	// same short name, the candidate is not parent-escaped, and all matching
+	// files live in a single directory.
 	if dir_count == 0 && str_has_dot_parser(matched_imp_path) {
 		for fi in 0 .. files.len {
-			if files[fi].module_name == short_name {
-				if file_canon[fi] != short_name {
-					return -1
+			if slice_eq_slice_parser(files[fi].module_name, 0, files[fi].module_name.len,
+				matched_imp_path, short_start, matched_imp_path.len) {
+				if file_canon[fi] != files[fi].module_name
+					|| starts_with_parent_dir_parser(file_dir[fi]) {
+					return .unresolved_or_ambiguous, '', ''
 				}
 				if dir_count == 0 {
 					target_dir = file_dir[fi]
+					target_mod = files[fi].module_name
 					dir_count = 1
 				} else if file_dir[fi] != target_dir {
-					return -1
+					return .unresolved_or_ambiguous, '', ''
 				}
 			}
 		}
 	}
 
 	if dir_count != 1 {
+		return .unresolved_or_ambiguous, '', ''
+	}
+	return .resolved, target_dir, target_mod
+}
+
+// resolve_imported_fn_decl resolves `recv_name.mth_name()` against imports in
+// caller_file_idx, returning -1 conservatively whenever multiple imports share
+// the qualifier or multiple homonymous modules/declarations could match.
+fn resolve_imported_fn_decl(files []SourceFile, file_canon []string, file_dir []string, decls []Decl, caller_file_idx int, recv_name string, mth_name string) int {
+	status, target_dir, short_name := resolve_imported_module_dir(files, file_canon, file_dir,
+		caller_file_idx, recv_name, 0, recv_name.len)
+	if status != .resolved {
+		return -1
+	}
+	mut target_id := -1
+	mut match_count := 0
+	for d in decls {
+		if d.kind == .fn_decl && d.name == mth_name && d.module_name == short_name
+			&& d.file_index >= 0 && d.file_index < files.len && file_dir[d.file_index] == target_dir {
+			target_id = d.id
+			match_count++
+			if match_count > 1 {
+				return -1
+			}
+		}
+	}
+	if match_count == 1 {
+		return target_id
+	}
+	return -1
+}
+
+// resolve_struct_method_decl resolves `recv_type.mth_name()` using normalized
+// module-directory identity and caller-file import disambiguation. Returns -1
+// conservatively when an import is absent/ambiguous or multiple matches exist.
+fn resolve_struct_method_decl(files []SourceFile, file_canon []string, file_dir []string, decls []Decl, caller_file_idx int, caller_mod string, recv_type string, mth_name string) int {
+	if recv_type == '' || caller_file_idx < 0 || caller_file_idx >= files.len {
+		return -1
+	}
+	mut dot_pos := -1
+	for i in 0 .. recv_type.len {
+		if recv_type[i] == `.` {
+			dot_pos = i
+			break
+		}
+	}
+	mut target_dir := ''
+	mut target_mod := ''
+	mut type_start := 0
+	mut has_target := false
+
+	if dot_pos > 0 && dot_pos + 1 < recv_type.len {
+		type_start = dot_pos + 1
+		imp_status, imp_dir, imp_mod := resolve_imported_module_dir(files, file_canon, file_dir,
+			caller_file_idx, recv_type, 0, dot_pos)
+		match imp_status {
+			.resolved {
+				target_dir = imp_dir
+				target_mod = imp_mod
+				has_target = true
+			}
+			.unresolved_or_ambiguous {
+				return -1
+			}
+			.no_import {
+				if seg_equals_parser(recv_type, 0, dot_pos, caller_mod) {
+					target_dir = file_dir[caller_file_idx]
+					target_mod = caller_mod
+					has_target = true
+				} else {
+					// Unimported qualified fallback only if no import declared the qualifier
+					// and a single unique directory defines it.
+					mut dir_count := 0
+					for d in decls {
+						if d.kind == .struct_decl && d.file_index >= 0 && d.file_index < files.len
+							&& seg_equals_parser(recv_type, 0, dot_pos, d.module_name)
+							&& seg_equals_parser(recv_type, type_start, recv_type.len, d.name) {
+							if dir_count == 0 {
+								target_dir = file_dir[d.file_index]
+								target_mod = d.module_name
+								dir_count = 1
+							} else if file_dir[d.file_index] != target_dir {
+								return -1
+							}
+						}
+					}
+					has_target = dir_count == 1
+				}
+			}
+		}
+	} else {
+		target_dir = file_dir[caller_file_idx]
+		target_mod = caller_mod
+		has_target = true
+	}
+
+	if !has_target {
+		return -1
+	}
+
+	mut struct_found := false
+	for d in decls {
+		if d.kind == .struct_decl && d.file_index >= 0 && d.file_index < files.len
+			&& d.module_name == target_mod && file_dir[d.file_index] == target_dir
+			&& seg_equals_parser(recv_type, type_start, recv_type.len, d.name) {
+			struct_found = true
+			break
+		}
+	}
+	if !struct_found {
 		return -1
 	}
 
 	mut target_id := -1
 	mut match_count := 0
 	for d in decls {
-		if d.kind == .fn_decl && d.name == mth_name && d.module_name == short_name
-			&& d.file_index >= 0 && d.file_index < files.len && file_dir[d.file_index] == target_dir {
+		if d.kind == .method_decl && d.file_index >= 0 && d.file_index < files.len
+			&& d.name == mth_name && d.module_name == target_mod
+			&& file_dir[d.file_index] == target_dir
+			&& seg_equals_parser(recv_type, type_start, recv_type.len, d.receiver_type) {
 			target_id = d.id
 			match_count++
 			if match_count > 1 {
@@ -2250,23 +2500,8 @@ fn resolve_call_edges(files []SourceFile, decls []Decl, recv_vars []RecvVar, mut
 			}
 			mut target_id := -1
 			if recv_type != '' {
-				is_struct, struct_mod, struct_name := has_declared_struct(decls, caller.module_name,
-					recv_type)
-				if is_struct {
-					for d in decls {
-						if d.kind == .method_decl && d.name == mth_name
-							&& d.module_name == struct_mod && d.receiver_type == struct_name {
-							target_id = d.id
-							break
-						}
-					}
-					if struct_mod != caller.module_name {
-						unsafe {
-							struct_mod.free()
-							struct_name.free()
-						}
-					}
-				}
+				target_id = resolve_struct_method_decl(files, file_canon, file_dir, decls,
+					caller.file_index, caller.module_name, recv_type, mth_name)
 				unsafe { recv_type.free() }
 			} else if caller.span.file_index >= 0 && caller.span.file_index < files.len {
 				// Check if receiver is a module import qualifier in the caller's file (mod.fn_name).

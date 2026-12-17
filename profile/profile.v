@@ -84,6 +84,7 @@ pub fn collect_profile(plan &builds.BuildPlan, workload WorkloadSpec, mode OptMo
 		|| math.is_inf(summary.p50, 0) || summary.p50 < 0.0 {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid distribution summary')
 	}
+	p50_canon := if summary.p50 == 0.0 { 0.0 } else { summary.p50 }
 
 	plan_key := plan.cache_key()
 	buf_len := 8 + 32 + 4 + workload.name.len + 32 + 4 + 1 + 1 + 8 + 8
@@ -121,7 +122,7 @@ pub fn collect_profile(plan &builds.BuildPlan, workload WorkloadSpec, mode OptMo
 	pos++
 	write_u64_le(mut buf, pos, workload.env.cpu_feature_bits())
 	pos += 8
-	write_u64_le(mut buf, pos, math.f64_bits(summary.p50))
+	write_u64_le(mut buf, pos, math.f64_bits(p50_canon))
 	profile_digest := inspect.sha256_bytes(buf)
 
 	return ProfileData{
@@ -129,7 +130,7 @@ pub fn collect_profile(plan &builds.BuildPlan, workload WorkloadSpec, mode OptMo
 		workload_name:  clone_str(workload.name)
 		profile_digest: profile_digest
 		opt_mode:       mode
-		p50_val_ns:     summary.p50
+		p50_val_ns:     p50_canon
 		representative: true
 		initialized:    true
 	}
@@ -230,7 +231,7 @@ pub fn select_target(plan &builds.BuildPlan, host cpu.Features, candidates []Tar
 			if is_non_portable_flag(fl) {
 				return errors.new_literal(err_non_portable_flag, .invalid_input, 'non-portable host-bound compiler flag')
 			}
-			if c.required_features == 0 && is_isa_requiring_flag(fl) {
+			if c.required_features == 0 && is_isa_requiring_flag(c.arch, fl) {
 				return errors.new_literal(err_non_portable_flag, .invalid_input, 'scalar fallback candidate cannot require ISA flags')
 			}
 		}
@@ -715,24 +716,24 @@ fn contains_ascii_ci(s string, start int, end int, needle string) bool {
 	return find_ascii_ci(s, start, end, needle) >= 0
 }
 
-fn eq_ascii_ci(a string, b string) bool {
-	if a.len != b.len {
+fn eq_ascii_ci_range(s string, start int, end int, lit string) bool {
+	if end - start != lit.len {
 		return false
 	}
-	for i in 0 .. a.len {
-		if ascii_lower(a[i]) != ascii_lower(b[i]) {
+	for i in 0 .. lit.len {
+		if ascii_lower(s[start + i]) != ascii_lower(lit[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-fn starts_with_ascii_ci(s string, prefix string) bool {
-	if s.len < prefix.len {
+fn starts_with_ascii_ci_range(s string, start int, end int, prefix string) bool {
+	if end - start < prefix.len {
 		return false
 	}
 	for i in 0 .. prefix.len {
-		if ascii_lower(s[i]) != ascii_lower(prefix[i]) {
+		if ascii_lower(s[start + i]) != ascii_lower(prefix[i]) {
 			return false
 		}
 	}
@@ -744,20 +745,85 @@ fn is_non_portable_flag(flag string) bool {
 		|| contains_ascii_ci(flag, 0, flag.len, '-mcpu=native')
 		|| contains_ascii_ci(flag, 0, flag.len, '-mtune=native')
 		|| contains_ascii_ci(flag, 0, flag.len, '/arch:native')
+		|| contains_ascii_ci(flag, 0, flag.len, '-arch:native')
 }
 
-fn is_safe_baseline_m_flag(flag string) bool {
-	return eq_ascii_ci(flag, '-m64')
-		|| eq_ascii_ci(flag, '-m32')
-		|| eq_ascii_ci(flag, '-march=x86-64')
-		|| eq_ascii_ci(flag, '-march=armv8-a')
-		|| eq_ascii_ci(flag, '-march=rv64gc')
-		|| eq_ascii_ci(flag, '-mtune=generic')
+fn is_safe_baseline_m_token(arch cpu.Arch, s string, start int, end int) bool {
+	if eq_ascii_ci_range(s, start, end, '-mtune=generic') {
+		return true
+	}
+	return match arch {
+		.x86 {
+			eq_ascii_ci_range(s, start, end, '-m32')
+				|| eq_ascii_ci_range(s, start, end, '-march=i686')
+		}
+		.amd64 {
+			eq_ascii_ci_range(s, start, end, '-m64')
+				|| eq_ascii_ci_range(s, start, end, '-march=x86-64')
+		}
+		.arm64 {
+			eq_ascii_ci_range(s, start, end, '-march=armv8-a')
+		}
+		.riscv64 {
+			eq_ascii_ci_range(s, start, end, '-march=rv64gc')
+		}
+		else {
+			false
+		}
+	}
 }
 
-fn is_isa_requiring_flag(flag string) bool {
-	if starts_with_ascii_ci(flag, '-m') || starts_with_ascii_ci(flag, '/arch:') {
-		return !is_safe_baseline_m_flag(flag)
+fn is_isa_requiring_token(arch cpu.Arch, flag string, ts int, te int) bool {
+	mut inner_ts := ts
+	if starts_with_ascii_ci_range(flag, inner_ts, te, '/clang:') {
+		inner_ts += '/clang:'.len
+	}
+	if starts_with_ascii_ci_range(flag, inner_ts, te, '-m')
+		|| starts_with_ascii_ci_range(flag, inner_ts, te, '/arch:')
+		|| starts_with_ascii_ci_range(flag, inner_ts, te, '-arch:') {
+		return !is_safe_baseline_m_token(arch, flag, inner_ts, te)
+	}
+	if eq_ascii_ci_range(flag, inner_ts, te, '-xclang')
+		|| eq_ascii_ci_range(flag, inner_ts, te, '-target-feature')
+		|| starts_with_ascii_ci_range(flag, inner_ts, te, '-target-feature=') {
+		return true
+	}
+	if starts_with_ascii_ci_range(flag, inner_ts, te, '-wa,') {
+		mut p := inner_ts + 4
+		for p < te {
+			mut q := p
+			for q < te && flag[q] != `,` {
+				q++
+			}
+			if starts_with_ascii_ci_range(flag, p, q, '-m')
+				&& !is_safe_baseline_m_token(arch, flag, p, q) {
+				return true
+			}
+			p = q + 1
+		}
+	}
+	return false
+}
+
+fn is_isa_requiring_flag(arch cpu.Arch, flag string) bool {
+	mut i := 0
+	for i < flag.len {
+		for i < flag.len && (flag[i] == ` ` || flag[i] == `\t` || flag[i] == `\r`
+			|| flag[i] == `\n`) {
+			i++
+		}
+		if i >= flag.len {
+			break
+		}
+		ts := i
+		for i < flag.len && flag[i] != ` ` && flag[i] != `\t` && flag[i] != `\r`
+			&& flag[i] != `\n` {
+			i++
+		}
+		te := i
+		if is_isa_requiring_token(arch, flag, ts, te) {
+			return true
+		}
 	}
 	return false
 }

@@ -651,3 +651,273 @@ fn test_homonymous_imported_modules_disambiguation_and_ambiguity() ! {
 		proj.destroy()
 	}
 }
+
+fn test_same_module_qualified_struct_param_no_leak() ! {
+	src := 'module foo\n\npub struct Bar {\n\tx int\n}\n\npub fn (b Bar) ping() int {\n\treturn b.x\n}\n\npub fn run(x foo.Bar) int {\n\treturn x.ping()\n}\n'
+	other := 'module bar\n\npub struct Baz {\n\ty int\n}\n\npub fn (b Baz) pong() int {\n\treturn b.y\n}\n'
+	caller := 'module foo\n\nimport bar\n\npub fn run_ext(z bar.Baz) int {\n\treturn z.pong()\n}\n'
+	files := [
+		SourceInput{
+			path:    'foo/foo.v'
+			content: src
+		},
+		SourceInput{
+			path:    'bar/bar.v'
+			content: other
+		},
+		SourceInput{
+			path:    'foo/ext.v'
+			content: caller
+		},
+	]
+	mut proj := parse_project(sample_pin(), files, default_limits()) or {
+		unsafe { files.free() }
+		return err
+	}
+	unsafe { files.free() }
+	defer {
+		proj.destroy()
+	}
+	mut cg := build_call_graph(&proj)!
+	defer {
+		cg.destroy()
+	}
+	ping_d := find_decl_in_file(&proj, 'foo/foo.v', 'ping')!
+	run_d := find_decl_in_file(&proj, 'foo/foo.v', 'run')!
+	mut callees := cg.callees_of(run_d.id)!
+	defer {
+		callees.destroy()
+	}
+	assert callees.len() == 1
+	assert callees.at(0)!.callee_decl_id == ping_d.id
+
+	pong_d := find_decl_in_file(&proj, 'bar/bar.v', 'pong')!
+	ext_d := find_decl_in_file(&proj, 'foo/ext.v', 'run_ext')!
+	mut ext_callees := cg.callees_of(ext_d.id)!
+	defer {
+		ext_callees.destroy()
+	}
+	assert ext_callees.len() == 1
+	assert ext_callees.at(0)!.callee_decl_id == pong_d.id
+}
+
+fn test_dotdot_path_normalization_resolves_same_module_and_imported_calls() ! {
+	files := [
+		SourceInput{
+			path:    'pkg/core/a.v'
+			content: 'module core\n\npub fn helper() int {\n\treturn 42\n}\n'
+		},
+		SourceInput{
+			path:    'pkg/sub/../core/b.v'
+			content: 'module core\n\npub fn same_mod_caller() int {\n\treturn helper()\n}\n'
+		},
+		SourceInput{
+			path:    'app/main.v'
+			content: 'module app\n\nimport pkg.core\n\npub fn run() int {\n\treturn core.same_mod_caller()\n}\n'
+		},
+	]
+	mut proj := parse_project(sample_pin(), files, default_limits()) or {
+		unsafe { files.free() }
+		return err
+	}
+	unsafe { files.free() }
+	defer {
+		proj.destroy()
+	}
+	mut cg := build_call_graph(&proj)!
+	defer {
+		cg.destroy()
+	}
+	helper_d := find_decl_in_file(&proj, 'pkg/core/a.v', 'helper')!
+	caller_d := find_decl_in_file(&proj, 'pkg/sub/../core/b.v', 'same_mod_caller')!
+	run_d := find_decl_in_file(&proj, 'app/main.v', 'run')!
+
+	mut c1 := cg.callees_of(caller_d.id)!
+	defer {
+		c1.destroy()
+	}
+	assert c1.len() == 1
+	assert c1.at(0)!.callee_decl_id == helper_d.id
+
+	mut c2 := cg.callees_of(run_d.id)!
+	defer {
+		c2.destroy()
+	}
+	assert c2.len() == 1
+	assert c2.at(0)!.callee_decl_id == caller_d.id
+
+	// Leading '..' retains ordinary qualification so `../x/util/util.v` does NOT falsely
+	// match an absent `import z.util` via flat-file fallback.
+	parent_files := [
+		SourceInput{
+			path:    '../x/util/util.v'
+			content: 'module util\npub fn helper() int {\n\treturn 1\n}\n'
+		},
+		SourceInput{
+			path:    'app/main.v'
+			content: 'module app\nimport z.util\npub fn run() int {\n\treturn util.helper()\n}\n'
+		},
+	]
+	mut p_par := parse_project(sample_pin(), parent_files, default_limits()) or {
+		unsafe { parent_files.free() }
+		return err
+	}
+	unsafe { parent_files.free() }
+	defer {
+		p_par.destroy()
+	}
+	mut cg_par := build_call_graph(&p_par)!
+	defer {
+		cg_par.destroy()
+	}
+	assert cg_par.edge_count() == 1
+	assert cg_par.edge_at(0)!.callee_decl_id == -1
+
+	// Drive-relative parent-escaped files (C:../util.v, C:../../util/util.v) must also
+	// NOT bind to an unrelated dotted import (import z.util) via Tier 3 flat-file fallback.
+	for drv_path in ['C:../util.v', 'C:../../util/util.v'] {
+		drv_files := [
+			SourceInput{
+				path:    drv_path
+				content: 'module util\npub fn helper() int {\n\treturn 1\n}\n'
+			},
+			SourceInput{
+				path:    'app/main.v'
+				content: 'module app\nimport z.util\npub fn run() int {\n\treturn util.helper()\n}\n'
+			},
+		]
+		mut p_drv := parse_project(sample_pin(), drv_files, default_limits()) or {
+			unsafe { drv_files.free() }
+			return err
+		}
+		unsafe { drv_files.free() }
+		mut cg_drv := build_call_graph(&p_drv) or {
+			p_drv.destroy()
+			return err
+		}
+		assert cg_drv.edge_count() == 1
+		assert cg_drv.edge_at(0)!.callee_decl_id == -1
+		cg_drv.destroy()
+		p_drv.destroy()
+	}
+
+	// Windows drive roots, drive-root files, repeated POSIX slashes, and UNC roots.
+	d_c := path_dir_norm('C:\\..\\pkg\\core\\a.v')
+	d_c_low := path_dir_norm('c:/pkg/sub/../core/b.v')
+	d_c_root := path_dir_norm('C:\\a.v')
+	d_c_root_norm := path_dir_norm('C:\\tmp\\..\\a.v')
+	d_c_rel := path_dir_norm('C:a.v')
+	d_d := path_dir_norm('D:\\..\\pkg\\core\\b.v')
+	d_posix := path_dir_norm('/../pkg/core/a.v')
+	d_posix_triple := path_dir_norm('///pkg/core/a.v')
+	q_posix_triple := qual_module_name_parser('///pkg/core/a.v', 'core')
+	d_rel := path_dir_norm('pkg/core/a.v')
+	d_unc := path_dir_norm('\\\\srv\\share\\..\\pkg\\core\\a.v')
+	defer {
+		unsafe {
+			d_c.free()
+			d_c_low.free()
+			d_c_root.free()
+			d_c_root_norm.free()
+			d_c_rel.free()
+			d_d.free()
+			d_posix.free()
+			d_posix_triple.free()
+			q_posix_triple.free()
+			d_rel.free()
+			d_unc.free()
+		}
+	}
+	assert d_c == 'C:/pkg/core'
+	assert d_c_low == 'C:/pkg/core'
+	assert d_c_root == 'C:/'
+	assert d_c_root_norm == 'C:/'
+	assert d_c_rel == 'C:'
+	assert d_c_root != d_c_rel
+	assert d_d == 'D:/pkg/core'
+	assert d_c != d_d
+	assert d_posix == '/pkg/core'
+	assert d_posix_triple == '/pkg/core'
+	assert q_posix_triple == 'pkg.core'
+	assert d_posix != d_rel
+	assert d_unc == '//srv/share/pkg/core'
+
+	// Absent imported module (import z.util when only x/util exists) must NOT fall through
+	// to x.util.Buf.ping() on struct method resolution.
+	abs_mth_files := [
+		SourceInput{
+			path:    'x/util/buf.v'
+			content: 'module util\npub struct Buf {}\npub fn (b Buf) ping() int {\n\treturn 1\n}\n'
+		},
+		SourceInput{
+			path:    'app/main.v'
+			content: 'module app\nimport z.util\npub fn run(b util.Buf) int {\n\treturn b.ping()\n}\n'
+		},
+	]
+	mut p_abs_m := parse_project(sample_pin(), abs_mth_files, default_limits()) or {
+		unsafe { abs_mth_files.free() }
+		return err
+	}
+	unsafe { abs_mth_files.free() }
+	defer {
+		p_abs_m.destroy()
+	}
+	mut cg_abs_m := build_call_graph(&p_abs_m)!
+	defer {
+		cg_abs_m.destroy()
+	}
+	assert cg_abs_m.edge_count() == 1
+	assert cg_abs_m.edge_at(0)!.callee_decl_id == -1
+
+	// Homonymous modules in different directories resolve their own struct methods
+	// and respect aliased imports.
+	hom_files := [
+		SourceInput{
+			path:    'x/util/buf.v'
+			content: 'module util\npub struct Buf {}\npub fn (b Buf) ping() int {\n\treturn 1\n}\npub fn run_x(b Buf) int {\n\treturn b.ping()\n}\n'
+		},
+		SourceInput{
+			path:    'y/util/buf.v'
+			content: 'module util\npub struct Buf {}\npub fn (b Buf) ping() int {\n\treturn 2\n}\npub fn run_y(b Buf) int {\n\treturn b.ping()\n}\n'
+		},
+		SourceInput{
+			path:    'app/main.v'
+			content: 'module app\nimport y.util as yu\npub fn run_app(b yu.Buf) int {\n\treturn b.ping()\n}\n'
+		},
+	]
+	mut p_hom := parse_project(sample_pin(), hom_files, default_limits()) or {
+		unsafe { hom_files.free() }
+		return err
+	}
+	unsafe { hom_files.free() }
+	defer {
+		p_hom.destroy()
+	}
+	mut cg_hom := build_call_graph(&p_hom)!
+	defer {
+		cg_hom.destroy()
+	}
+	ping_x := find_decl_in_file(&p_hom, 'x/util/buf.v', 'ping')!
+	run_x := find_decl_in_file(&p_hom, 'x/util/buf.v', 'run_x')!
+	ping_y := find_decl_in_file(&p_hom, 'y/util/buf.v', 'ping')!
+	run_y := find_decl_in_file(&p_hom, 'y/util/buf.v', 'run_y')!
+	run_app := find_decl_in_file(&p_hom, 'app/main.v', 'run_app')!
+
+	mut cx := cg_hom.callees_of(run_x.id)!
+	defer {
+		cx.destroy()
+	}
+	assert cx.len() == 1 && cx.at(0)!.callee_decl_id == ping_x.id
+
+	mut cy := cg_hom.callees_of(run_y.id)!
+	defer {
+		cy.destroy()
+	}
+	assert cy.len() == 1 && cy.at(0)!.callee_decl_id == ping_y.id
+
+	mut capp := cg_hom.callees_of(run_app.id)!
+	defer {
+		capp.destroy()
+	}
+	assert capp.len() == 1 && capp.at(0)!.callee_decl_id == ping_y.id
+}

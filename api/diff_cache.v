@@ -1070,9 +1070,6 @@ fn clone_changes_into(mut dst []ApiChange, src []ApiChange, max_changes int) ! {
 struct PendingDiffOp {
 mut:
 	is_hit  bool
-	oid     u32
-	nid     u32
-	pair_h  u64
 	old_idx int
 	new_idx int
 	changes []ApiChange
@@ -1195,9 +1192,6 @@ pub fn diff_surfaces_cached(old_s &ApiSurface, new_s &ApiSurface, policy DiffPol
 				if cache.eviction == .lru {
 					pending_ops << PendingDiffOp{
 						is_hit:  true
-						oid:     hit_oid
-						nid:     hit_nid
-						pair_h:  hit_h
 						old_idx: i
 						new_idx: j
 					}
@@ -1287,16 +1281,32 @@ pub fn diff_surfaces_cached(old_s &ApiSurface, new_s &ApiSurface, policy DiffPol
 		}
 
 		for op_idx in 0 .. pending_ops.len {
+			oi := pending_ops[op_idx].old_idx
+			ni := pending_ops[op_idx].new_idx
 			if pending_ops[op_idx].is_hit {
-				cur_slot := cache.find_pair_slot(pid, pending_ops[op_idx].oid,
-					pending_ops[op_idx].nid, pending_ops[op_idx].pair_h)
+				cur_oid := if resolved_old_idx >= 0 {
+					int(cache.surfaces[resolved_old_idx].sym_ids[oi])
+				} else {
+					cache.find_sig_readonly(&old_s.symbols[oi])
+				}
+				if cur_oid < 0 {
+					continue
+				}
+				cur_nid := if new_surf_idx >= 0 {
+					int(cache.surfaces[new_surf_idx].sym_ids[ni])
+				} else {
+					cache.find_sig_readonly(&new_s.symbols[ni])
+				}
+				if cur_nid < 0 {
+					continue
+				}
+				cur_h := hash_pair_triple(pid, u32(cur_oid), u32(cur_nid))
+				cur_slot := cache.find_pair_slot(pid, u32(cur_oid), u32(cur_nid), cur_h)
 				if cur_slot >= 0 {
 					cache.move_entry_to_tail(cur_slot)
 				}
 				continue
 			}
-			oi := pending_ops[op_idx].old_idx
-			ni := pending_ops[op_idx].new_idx
 			mut oid := u32(0)
 			mut nid := u32(0)
 			mut temp_oid := false

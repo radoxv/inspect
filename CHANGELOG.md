@@ -4,6 +4,53 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+- **`inspect` (`parser.v`):** eliminate `-gc none` memory leak in struct-method
+  resolution on same-module qualified parameters (`mod.Type`), disambiguate
+  struct methods across homonymous modules and aliased imports by normalized
+  directory identity, and normalize `..` segments across POSIX, relative,
+  Windows drive, and UNC roots in `path_dir_norm` and `qual_module_name_parser`
+  (preserving ordinary qualification under leading `..` and clamping traversal
+  at absolute/drive/UNC roots).
+- **`inspect.architecture` (`architecture/architecture.v`):** replace recursive
+  `tarjan_strongconnect` with explicit heap-stack iterative Tarjan SCC detection
+  plus `O(N log N)` heapsort and binary-search edge validation in `from_edges`
+  (eliminating ASan stack overflow on deep cyclic graphs), normalize `..`
+  segments across POSIX, Windows drive, and UNC roots in `qual_module_name`,
+  preserve exact canonical matches before import suffix shortening, and fail
+  closed (`err_invalid_config`) when physically distinct directories claim the
+  same dotted canonical module name (while continuing to merge bare short names
+  such as multiple `module main` entrypoints).
+- **`inspect.api` (`api/diff_cache.v`):** resolve live signature IDs during
+  `diff_surfaces_cached` Phase 2 LRU touches instead of reusing Phase 1 raw
+  slot IDs, preventing ABA eviction-order corruption when earlier misses in the
+  same diff evict and recycle freed signature slots.
+- **`inspect.artifacts` (`artifacts/artifacts.v`):** sort `Manifest` V and C
+  dependencies canonically by name in `build_manifest` so SPDX 2.3 SBOM,
+  CycloneDX 1.5 SBOM, and SLSA v1.0 provenance exports are byte-for-byte
+  deterministic under `BuildSpec` dependency permutation.
+- **`inspect.profile` (`profile/profile.v`):** canonicalize `-0.0` to `+0.0` in
+  `collect_profile` (`profile_digest` and `p50_ns()`), tokenize whitespace and
+  forwarded prefixes (`/clang:`, `-Wa,`, `-Xclang`, `-arch:`, `/arch:`) in
+  scalar ISA-flag checks, and scope the baseline `-m*` allowlist by candidate
+  `cpu.Arch`.
+- **`inspect.lifetimes` (`lifetimes/lifetimes.v`):** qualify `auto_owning`,
+  `view_structs`, and `destroy_receivers` by normalized directory and module
+  identity, unify explicit `owning_type_names`/`view_type_names` qualified and
+  unqualified matching, and resolve imported aliases during `var_copy` and view
+  escape checks.
+- **`inspect.builds` (`builds/builds.v`):** fail closed on forged CRC32C wire
+  frames with empty `art_name` or `art_path` in `decode_entry` with
+  overflow-safe bounds checks, and compute `encode_entry_into` frame sizes in
+  checked `u64` arithmetic before narrowing to `int`.
+- **`inspect.generate` (`generate/generate.v`):** neutralize `*/`/`/*`/newlines
+  in emitted C/V header comments, escape C11-reserved identifiers
+  (digit-leading, C11 keywords, `__*`/`_[A-Z]*`, `<stddef.h>`/`<stdint.h>`
+  types/macros, and leading `_` at file scope) with `id_` while preserving legal
+  C11 member names (using `@<kw>` for V keywords in V FFI wrappers), fail closed
+  (`err_invalid_config`) on sanitized field collisions, and use checked `u64`
+  short-circuiting byte counting capped at `max_int - 1` (reserving the
+  `bytestr()` NUL terminator) in `ByteWriter`.
+
 ## 0.3.0
 
 - **`inspect.effects` (`effects/scc_worklist.v`):** add opt-in iterative Tarjan

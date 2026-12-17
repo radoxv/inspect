@@ -191,6 +191,18 @@ fn append_digest_raw(mut buf []u8, d inspect.Digest) {
 	}
 }
 
+fn sort_manifest_deps_by_name(mut items []ManifestDep) {
+	for i in 1 .. items.len {
+		key := items[i]
+		mut j := i - 1
+		for j >= 0 && items[j].name > key.name {
+			items[j + 1] = items[j]
+			j--
+		}
+		items[j + 1] = key
+	}
+}
+
 fn sort_manifest_dep_indices(mut indices []int, deps []ManifestDep) {
 	n := indices.len
 	for i := 1; i < n; i++ {
@@ -338,6 +350,8 @@ pub fn build_manifest(plan &builds.BuildPlan, artifact &builds.BuildArtifact, ur
 			digest:     cd.pkg_digest
 		}
 	}
+	sort_manifest_deps_by_name(mut deps)
+	sort_manifest_deps_by_name(mut c_deps)
 
 	art := ArtifactRef{
 		name:     plan.name().clone()

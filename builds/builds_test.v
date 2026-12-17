@@ -1,6 +1,7 @@
 module builds
 
 import base.errors
+import codec
 import inspect
 
 fn make_pin() inspect.ToolchainPin {
@@ -652,4 +653,151 @@ fn test_cache_grows_past_initial_64_capacity_without_leak() ! {
 		return
 	}
 	assert h79.payload_view == payload
+}
+
+fn build_forged_wire_frame(name string, path string, payload []u8) ![]u8 {
+	key := sample_digest(77)
+	dig := inspect.sha256_bytes(payload)
+	inner_len := 84 + name.len + path.len + payload.len
+	mut inner := []u8{len: inner_len}
+	defer {
+		unsafe { inner.free() }
+	}
+	inner[0] = u8(`R`)
+	inner[1] = u8(`B`)
+	inner[2] = u8(`L`)
+	inner[3] = u8(`D`)
+	inner[4] = u8(`0`)
+	inner[5] = u8(`0`)
+	inner[6] = u8(`0`)
+	inner[7] = u8(`1`)
+	kb := key.bytes()
+	db := dig.bytes()
+	for i in 0 .. 32 {
+		inner[8 + i] = kb[i]
+		inner[40 + i] = db[i]
+	}
+	mut pos := 72
+	pos = write_len_str_into(mut inner, pos, name)
+	pos = write_len_str_into(mut inner, pos, path)
+	write_u32_le(mut inner, pos, u32(payload.len))
+	pos += 4
+	for i in 0 .. payload.len {
+		inner[pos + i] = payload[i]
+	}
+	total_len := codec.frame_header_bytes + inner_len + codec.frame_checksum_bytes
+	mut wire := []u8{len: total_len}
+	lim := codec.Limits{
+		max_frame_bytes:   u64(inner_len)
+		max_nesting_depth: 1
+		max_elements:      1
+		max_string_bytes:  u64(inner_len) + 1
+	}
+	written := codec.encode_frame_into(mut wire, inner, .crc32c, lim) or {
+		unsafe { wire.free() }
+		return err
+	}
+	assert written == total_len
+	return wire
+}
+
+fn test_decode_entry_rejects_empty_name_or_path_wire_frame() ! {
+	payload := [u8(1), 2, 3]
+	defer {
+		unsafe { payload.free() }
+	}
+	mut wire_empty_name := build_forged_wire_frame('', 'bin/out', payload)!
+	defer {
+		unsafe { wire_empty_name.free() }
+	}
+	if mut bad := decode_entry(wire_empty_name, 4096) {
+		bad.destroy()
+		assert false, 'expected empty art_name wire frame to be rejected'
+	} else {
+		assert errors.code_of(err) == err_digest_mismatch
+		errors.destroy_error(err)
+	}
+
+	mut wire_empty_path := build_forged_wire_frame('app', '', payload)!
+	defer {
+		unsafe { wire_empty_path.free() }
+	}
+	if mut bad := decode_entry(wire_empty_path, 4096) {
+		bad.destroy()
+		assert false, 'expected empty art_path wire frame to be rejected'
+	} else {
+		assert errors.code_of(err) == err_digest_mismatch
+		errors.destroy_error(err)
+	}
+
+	// Direct encode-side validation checks: empty metadata and checked u64 frame length bounds.
+	mut dst := []u8{len: 256}
+	defer {
+		unsafe { dst.free() }
+	}
+	empty_name_art := BuildArtifact{
+		art_name:    ''
+		art_path:    'bin/out'
+		art_digest:  inspect.sha256_bytes(payload)
+		key:         sample_digest(78)
+		size:        u64(payload.len)
+		payload:     payload
+		initialized: true
+	}
+	if _ := encode_entry_into(&empty_name_art, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	empty_path_art := BuildArtifact{
+		art_name:    'app'
+		art_path:    ''
+		art_digest:  inspect.sha256_bytes(payload)
+		key:         sample_digest(79)
+		size:        u64(payload.len)
+		payload:     payload
+		initialized: true
+	}
+	if _ := encode_entry_into(&empty_path_art, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _, _ := checked_encoded_frame_len(0, 3, 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+	if _, _ := checked_encoded_frame_len(1, 1, max_int) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+	if _, _ := checked_encoded_frame_len(1, 1, max_int - 90) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+	// Exact representable ceiling: min(max_int - codec_overhead, max_u32) - 86 succeeds, +1 rejects.
+	overhead := u64(codec.frame_header_bytes + codec.frame_checksum_bytes)
+	max_inner := if u64(max_int) - overhead < u64(max_u32) {
+		u64(max_int) - overhead
+	} else {
+		u64(max_u32)
+	}
+	max_payload := int(max_inner - u64(86))
+	in_ok, tot_ok := checked_encoded_frame_len(1, 1, max_payload)!
+	assert u64(in_ok) == max_inner
+	assert u64(tot_ok) == max_inner + overhead
+	if _, _ := checked_encoded_frame_len(1, 1, max_payload + 1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
 }

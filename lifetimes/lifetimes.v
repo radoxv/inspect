@@ -151,6 +151,13 @@ fn is_known_scalar_primitive(t string) bool {
 	}
 }
 
+struct ModTypeName {
+	dir         string
+	module_name string
+	canon_mod   string
+	type_name   string
+}
+
 // audit evaluates static lifetime and ownership rules over proj.
 pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !LifetimeAuditReport {
 	if !proj.is_valid() {
@@ -159,11 +166,30 @@ pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !
 	rule.validate()!
 	limits.validate()!
 
+	file_count := proj.file_count()
+	mut file_dir := []string{cap: file_count}
+	mut file_canon := []string{cap: file_count}
+	defer {
+		for s in file_dir {
+			unsafe { s.free() }
+		}
+		unsafe { (&array(&file_dir)).free() }
+		for s in file_canon {
+			unsafe { s.free() }
+		}
+		unsafe { (&array(&file_canon)).free() }
+	}
+	for fi in 0 .. file_count {
+		f := proj.file_at(fi)!
+		file_dir << path_dir_norm_lt(f.path)
+		file_canon << qual_module_name_lt(f.path, f.module_name)
+	}
+
 	decl_count := proj.decl_count()
 	mut decl_by_id := []int{len: decl_count, init: -1}
-	mut auto_owning := []string{cap: 16}
-	mut view_structs := []string{cap: 16}
-	mut destroy_receivers := []string{cap: 16}
+	mut auto_owning := []ModTypeName{cap: 16}
+	mut view_structs := []ModTypeName{cap: 16}
+	mut destroy_receivers := []ModTypeName{cap: 16}
 	mut flagged_escape := []bool{len: decl_count, init: false}
 	unsafe {
 		auto_owning.flags.set(.noslices)
@@ -239,15 +265,40 @@ pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !
 		if d.id >= 0 && d.id < decl_by_id.len {
 			decl_by_id[d.id] = i
 		}
+		d_dir := if d.file_index >= 0 && d.file_index < file_dir.len {
+			file_dir[d.file_index]
+		} else {
+			''
+		}
+		d_canon := if d.file_index >= 0 && d.file_index < file_canon.len {
+			file_canon[d.file_index]
+		} else {
+			d.module_name
+		}
 		if d.kind == .struct_decl {
 			if check_auto_owning && struct_has_owning_field(d) {
-				auto_owning << clone_str(d.name)
+				auto_owning << ModTypeName{
+					dir:         d_dir
+					module_name: d.module_name
+					canon_mod:   d_canon
+					type_name:   d.name
+				}
 			}
 			if str_ends_with(d.name, 'View') {
-				view_structs << clone_str(d.name)
+				view_structs << ModTypeName{
+					dir:         d_dir
+					module_name: d.module_name
+					canon_mod:   d_canon
+					type_name:   d.name
+				}
 			}
 		} else if d.kind == .method_decl && d.name == 'destroy' && d.receiver_type != '' {
-			destroy_receivers << clone_str(d.receiver_type)
+			destroy_receivers << ModTypeName{
+				dir:         d_dir
+				module_name: d.module_name
+				canon_mod:   d_canon
+				type_name:   d.receiver_type
+			}
 		}
 	}
 
@@ -258,10 +309,21 @@ pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !
 			if d.kind != .struct_decl {
 				continue
 			}
-			if !is_owning_name(d.name, rule.owning_type_names, auto_owning) {
+			d_dir := if d.file_index >= 0 && d.file_index < file_dir.len {
+				file_dir[d.file_index]
+			} else {
+				''
+			}
+			d_canon := if d.file_index >= 0 && d.file_index < file_canon.len {
+				file_canon[d.file_index]
+			} else {
+				d.module_name
+			}
+			if !is_owning_struct_decl(file_dir, file_canon, d_dir, d.module_name, d_canon,
+				d.name, rule.owning_type_names, auto_owning) {
 				continue
 			}
-			if !str_in_list(d.name, destroy_receivers) {
+			if !has_mod_type(destroy_receivers, d_dir, d.module_name, d.name) {
 				append_finding(mut findings, limits, LifetimeFinding{
 					kind:    .missing_destroy_method
 					decl_id: d.id
@@ -288,7 +350,8 @@ pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !
 				span:    d.span
 			})!
 		}
-		is_view_ret := is_view_type_expr(d.return_type, rule.view_type_names, view_structs)
+		is_view_ret := is_view_type_expr(proj, file_dir, file_canon, d.file_index, d.module_name,
+			d.return_type, rule.view_type_names, view_structs)
 		is_raw_ptr_fn := d.kind == .fn_decl && is_raw_pointer_type(d.return_type)
 		if is_view_ret || is_raw_ptr_fn {
 			sym := clone_clean_type(d.return_type)
@@ -334,8 +397,8 @@ pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !
 		match bf.kind {
 			.return_expr {
 				if !flagged_escape[bf.decl_id] {
-					is_view_ret := is_view_type_expr(bf.target_type, rule.view_type_names,
-						view_structs)
+					is_view_ret := is_view_type_expr(proj, file_dir, file_canon, d.file_index,
+						d.module_name, bf.target_type, rule.view_type_names, view_structs)
 					is_raw_ptr_ret := is_raw_pointer_type(bf.target_type)
 					if is_view_ret || is_raw_ptr_ret {
 						sym := clone_clean_type(bf.target_type)
@@ -365,7 +428,8 @@ pub fn audit(proj &inspect.Project, rule OwnershipRule, limits LifetimeLimits) !
 			}
 			.var_copy {
 				resolved_type := resolve_copy_type_clone(d, bf.target_type)
-				is_owned := is_owning_name(resolved_type, rule.owning_type_names, auto_owning)
+				is_owned := is_owning_type_expr(proj, file_dir, file_canon, d.file_index,
+					d.module_name, resolved_type, rule.owning_type_names, auto_owning)
 				is_safe := !is_owned && is_known_scalar_primitive(resolved_type)
 				append_copy(mut copies, escapes.len + release_paths.len + unknowns.len,
 					limits, CopySite{
@@ -816,15 +880,6 @@ fn str_contains_char(s string, ch u8) bool {
 	return false
 }
 
-fn str_in_list(s string, list []string) bool {
-	for item in list {
-		if item == s {
-			return true
-		}
-	}
-	return false
-}
-
 fn find_str_index(list []string, s string) int {
 	for i, item in list {
 		if item == s {
@@ -909,28 +964,640 @@ fn struct_has_owning_field(d inspect.Decl) bool {
 	return false
 }
 
-fn is_owning_name(name string, explicit []string, auto_owning []string) bool {
+fn is_path_sep_lt(b u8) bool {
+	return b == `/` || b == `\\`
+}
+
+fn is_ascii_alpha_lt(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`)
+}
+
+fn ascii_upper_lt(b u8) u8 {
+	if b >= `a` && b <= `z` {
+		return b - 32
+	}
+	return b
+}
+
+enum PathRootKindLt {
+	relative
+	posix_abs
+	win_drive_abs
+	win_drive_rel
+	unc_abs
+}
+
+struct PathSegLt {
+	start int
+	end   int
+}
+
+struct NormPathInfoLt {
+	root_kind       PathRootKindLt
+	drive_letter    u8
+	unc_end         int
+	leading_parents int
+mut:
+	segs []PathSegLt
+}
+
+fn is_dotdot_lt(s string, start int, end int) bool {
+	return end - start == 2 && s[start] == `.` && s[start + 1] == `.`
+}
+
+fn find_unc_root_end_lt(path string, dir_end int) int {
+	if dir_end < 5 || !is_path_sep_lt(path[0]) || !is_path_sep_lt(path[1])
+		|| is_path_sep_lt(path[2]) {
+		return -1
+	}
+	mut p := 2
+	for p < dir_end && !is_path_sep_lt(path[p]) {
+		p++
+	}
+	if p == 2 || p >= dir_end {
+		return -1
+	}
+	for p < dir_end && is_path_sep_lt(path[p]) {
+		p++
+	}
+	share_start := p
+	for p < dir_end && !is_path_sep_lt(path[p]) {
+		p++
+	}
+	if p == share_start {
+		return -1
+	}
+	return p
+}
+
+fn parse_norm_dir_lt(path string, dir_end int) NormPathInfoLt {
+	mut root_kind := PathRootKindLt.relative
+	mut drive_letter := u8(0)
+	mut unc_end := 0
+	mut idx := 0
+
+	if dir_end >= 2 && is_ascii_alpha_lt(path[0]) && path[1] == `:` {
+		drive_letter = ascii_upper_lt(path[0])
+		if path.len >= 3 && is_path_sep_lt(path[2]) {
+			root_kind = .win_drive_abs
+			idx = if dir_end >= 3 { 3 } else { dir_end }
+			for idx < dir_end && is_path_sep_lt(path[idx]) {
+				idx++
+			}
+		} else {
+			root_kind = .win_drive_rel
+			idx = 2
+		}
+	} else {
+		unc_end = find_unc_root_end_lt(path, dir_end)
+		if unc_end > 0 {
+			root_kind = .unc_abs
+			idx = unc_end
+			for idx < dir_end && is_path_sep_lt(path[idx]) {
+				idx++
+			}
+		} else if dir_end >= 1 && is_path_sep_lt(path[0]) {
+			root_kind = .posix_abs
+			idx = 1
+			for idx < dir_end && is_path_sep_lt(path[idx]) {
+				idx++
+			}
+		}
+	}
+
+	is_abs := root_kind in [.posix_abs, .win_drive_abs, .unc_abs]
+	mut segs := []PathSegLt{cap: 8}
+	unsafe { segs.flags.set(.noslices) }
+	mut leading_parents := 0
+
+	for idx < dir_end {
+		for idx < dir_end && is_path_sep_lt(path[idx]) {
+			idx++
+		}
+		if idx >= dir_end {
+			break
+		}
+		seg_start := idx
+		for idx < dir_end && !is_path_sep_lt(path[idx]) {
+			idx++
+		}
+		seg_end := idx
+		if seg_end - seg_start == 1 && path[seg_start] == `.` {
+			continue
+		}
+		if is_dotdot_lt(path, seg_start, seg_end) {
+			if segs.len > 0 {
+				segs.pop()
+			} else if !is_abs {
+				leading_parents++
+			}
+			continue
+		}
+		segs << PathSegLt{
+			start: seg_start
+			end:   seg_end
+		}
+	}
+	return NormPathInfoLt{
+		root_kind:       root_kind
+		drive_letter:    drive_letter
+		unc_end:         unc_end
+		leading_parents: leading_parents
+		segs:            segs
+	}
+}
+
+fn path_dir_norm_lt(path string) string {
+	mut dir_end := -1
+	for i := path.len - 1; i >= 0; i-- {
+		if is_path_sep_lt(path[i]) {
+			dir_end = i
+			break
+		}
+	}
+	if dir_end < 0 {
+		if path.len >= 2 && is_ascii_alpha_lt(path[0]) && path[1] == `:` {
+			mut dbuf := []u8{len: 2, cap: 2}
+			dbuf[0] = ascii_upper_lt(path[0])
+			dbuf[1] = `:`
+			res := dbuf.bytestr()
+			unsafe { dbuf.free() }
+			return res
+		}
+		return ''
+	}
+	if dir_end == 0 {
+		return clone_str('/')
+	}
+	mut info := parse_norm_dir_lt(path, dir_end)
+	defer {
+		unsafe { info.segs.free() }
+	}
+	if info.root_kind == .relative && info.leading_parents == 0 && info.segs.len == 0 {
+		return ''
+	}
+	mut cap_est := 4 + info.unc_end + info.leading_parents * 3
+	for seg in info.segs {
+		cap_est += (seg.end - seg.start) + 1
+	}
+	mut buf := []u8{cap: cap_est}
+	unsafe { buf.flags.set(.noslices) }
+	mut need_sep := false
+	match info.root_kind {
+		.posix_abs {
+			buf << `/`
+		}
+		.win_drive_abs {
+			buf << info.drive_letter
+			buf << `:`
+			buf << `/`
+		}
+		.win_drive_rel {
+			buf << info.drive_letter
+			buf << `:`
+		}
+		.unc_abs {
+			buf << `/`
+			buf << `/`
+			mut p := 2
+			for p < info.unc_end && is_path_sep_lt(path[p]) {
+				p++
+			}
+			mut prev_sep := false
+			for p < info.unc_end {
+				if is_path_sep_lt(path[p]) {
+					if !prev_sep {
+						buf << `/`
+						prev_sep = true
+					}
+				} else {
+					buf << path[p]
+					prev_sep = false
+				}
+				p++
+			}
+			need_sep = buf.len > 2
+		}
+		.relative {}
+	}
+	for _ in 0 .. info.leading_parents {
+		if need_sep {
+			buf << `/`
+		}
+		buf << `.`
+		buf << `.`
+		need_sep = true
+	}
+	for seg in info.segs {
+		if need_sep {
+			buf << `/`
+		}
+		for k in seg.start .. seg.end {
+			buf << path[k]
+		}
+		need_sep = true
+	}
+	res := buf.bytestr()
+	unsafe { buf.free() }
+	return res
+}
+
+fn qual_module_name_lt(path string, mod_name string) string {
+	mut dir_end := -1
+	for i := path.len - 1; i >= 0; i-- {
+		if is_path_sep_lt(path[i]) {
+			dir_end = i
+			break
+		}
+	}
+	if dir_end <= 0 {
+		return clone_str(mod_name)
+	}
+	mut info := parse_norm_dir_lt(path, dir_end)
+	defer {
+		unsafe { info.segs.free() }
+	}
+	if info.segs.len < 2 {
+		return clone_str(mod_name)
+	}
+	last := info.segs[info.segs.len - 1]
+	if !slice_eq_range(path, last.start, last.end, mod_name) {
+		return clone_str(mod_name)
+	}
+	mut total_len := info.segs.len - 1
+	for seg in info.segs {
+		total_len += seg.end - seg.start
+	}
+	mut buf := []u8{cap: total_len}
+	for i, seg in info.segs {
+		if i > 0 {
+			buf << `.`
+		}
+		for k in seg.start .. seg.end {
+			buf << path[k]
+		}
+	}
+	res := buf.bytestr()
+	unsafe { buf.free() }
+	return res
+}
+
+fn slice_eq_range(s string, start int, end int, target string) bool {
+	if end - start != target.len {
+		return false
+	}
+	for i in 0 .. target.len {
+		if s[start + i] != target[i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn slice_eq_slice_lt(a string, a_start int, a_end int, b string, b_start int, b_end int) bool {
+	if a_end - a_start != b_end - b_start {
+		return false
+	}
+	for i in 0 .. a_end - a_start {
+		if a[a_start + i] != b[b_start + i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn imp_short_start_lt(module_path string) int {
+	mut start := 0
+	for i in 0 .. module_path.len {
+		if module_path[i] == `.` {
+			start = i + 1
+		}
+	}
+	return start
+}
+
+fn is_dot_suffix_lt(full string, suffix string) bool {
+	if suffix.len >= full.len || suffix == '' {
+		return false
+	}
+	offset := full.len - suffix.len
+	if full[offset - 1] != `.` {
+		return false
+	}
+	for i in 0 .. suffix.len {
+		if full[offset + i] != suffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn starts_with_parent_dir_lt(dir string) bool {
+	mut off := 0
+	if dir.len >= 2 && is_ascii_alpha_lt(dir[0]) && dir[1] == `:` {
+		off = 2
+	}
+	rem := dir.len - off
+	if rem == 2 && dir[off] == `.` && dir[off + 1] == `.` {
+		return true
+	}
+	return rem >= 3 && dir[off] == `.` && dir[off + 1] == `.` && dir[off + 2] == `/`
+}
+
+enum ImportLookupStatusLt {
+	no_import
+	resolved
+	unresolved_or_ambiguous
+}
+
+fn is_dot_suffix_range_lt(full string, suf_str string, s_start int, s_end int) bool {
+	slen := s_end - s_start
+	if slen <= 0 || slen >= full.len {
+		return false
+	}
+	offset := full.len - slen
+	if full[offset - 1] != `.` {
+		return false
+	}
+	for i in 0 .. slen {
+		if full[offset + i] != suf_str[s_start + i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_unique_dot_suffix_dir_lt(file_dir []string, file_canon []string, target_dir string, target_canon string, suf_str string, s_start int, s_end int) bool {
+	if !is_dot_suffix_range_lt(target_canon, suf_str, s_start, s_end) {
+		return false
+	}
+	for fi in 0 .. file_canon.len {
+		if file_dir[fi] != target_dir
+			&& (slice_eq_range(suf_str, s_start, s_end, file_canon[fi])
+				|| is_dot_suffix_range_lt(file_canon[fi], suf_str, s_start, s_end)) {
+			return false
+		}
+	}
+	return true
+}
+
+fn resolve_import_target_lt(proj &inspect.Project, file_dir []string, file_canon []string, caller_file_idx int, qual_str string, q_start int, q_end int) (ImportLookupStatusLt, string, string, string, string) {
+	if caller_file_idx < 0 || caller_file_idx >= proj.file_count() {
+		return .no_import, '', '', '', ''
+	}
+	caller_file := proj.file_at(caller_file_idx) or {
+		errors.destroy_error(err)
+		return .no_import, '', '', '', ''
+	}
+	mut matched_imp_path := ''
+	mut matched_imp_count := 0
+	for imp in caller_file.imports {
+		matched := if imp.alias != '' {
+			slice_eq_range(qual_str, q_start, q_end, imp.alias)
+		} else {
+			ss := imp_short_start_lt(imp.module_path)
+			slice_eq_slice_lt(qual_str, q_start, q_end, imp.module_path, ss, imp.module_path.len)
+		}
+		if matched {
+			if matched_imp_count == 0 {
+				matched_imp_path = imp.module_path
+				matched_imp_count = 1
+			} else if imp.module_path != matched_imp_path {
+				matched_imp_count++
+			}
+		}
+		if matched_imp_count > 1 {
+			return .unresolved_or_ambiguous, '', '', '', ''
+		}
+	}
+	if matched_imp_count == 0 {
+		return .no_import, '', '', '', ''
+	}
+
+	short_start := imp_short_start_lt(matched_imp_path)
+	f_cnt := proj.file_count()
+	mut target_dir := ''
+	mut target_mod := ''
+	mut target_canon := ''
+	mut dir_count := 0
+
+	for fi in 0 .. f_cnt {
+		if file_canon[fi] == matched_imp_path {
+			f := proj.file_at(fi) or {
+				errors.destroy_error(err)
+				continue
+			}
+			if dir_count == 0 {
+				target_dir = file_dir[fi]
+				target_mod = f.module_name
+				target_canon = file_canon[fi]
+				dir_count = 1
+			} else if file_dir[fi] != target_dir {
+				return .unresolved_or_ambiguous, '', '', '', matched_imp_path
+			}
+		}
+	}
+	if dir_count == 0 {
+		for fi in 0 .. f_cnt {
+			if is_dot_suffix_lt(file_canon[fi], matched_imp_path) {
+				f := proj.file_at(fi) or {
+					errors.destroy_error(err)
+					continue
+				}
+				if dir_count == 0 {
+					target_dir = file_dir[fi]
+					target_mod = f.module_name
+					target_canon = file_canon[fi]
+					dir_count = 1
+				} else if file_dir[fi] != target_dir {
+					return .unresolved_or_ambiguous, '', '', '', matched_imp_path
+				}
+			}
+		}
+	}
+	if dir_count == 0 && str_contains_char(matched_imp_path, `.`) {
+		for fi in 0 .. f_cnt {
+			f := proj.file_at(fi) or {
+				errors.destroy_error(err)
+				continue
+			}
+			if slice_eq_slice_lt(f.module_name, 0, f.module_name.len, matched_imp_path,
+				short_start, matched_imp_path.len) {
+				if file_canon[fi] != f.module_name || starts_with_parent_dir_lt(file_dir[fi]) {
+					return .unresolved_or_ambiguous, '', '', '', matched_imp_path
+				}
+				if dir_count == 0 {
+					target_dir = file_dir[fi]
+					target_mod = f.module_name
+					target_canon = file_canon[fi]
+					dir_count = 1
+				} else if file_dir[fi] != target_dir {
+					return .unresolved_or_ambiguous, '', '', '', matched_imp_path
+				}
+			}
+		}
+	}
+	if dir_count != 1 {
+		return .unresolved_or_ambiguous, '', '', '', matched_imp_path
+	}
+	return .resolved, target_dir, target_mod, target_canon, matched_imp_path
+}
+
+fn has_mod_type(list []ModTypeName, dir string, mod_name string, type_name string) bool {
+	for item in list {
+		if item.dir == dir && item.module_name == mod_name && item.type_name == type_name {
+			return true
+		}
+	}
+	return false
+}
+
+fn has_mod_type_range(list []ModTypeName, dir string, mod_name string, s string, start int, end int) bool {
+	for item in list {
+		if item.dir == dir && item.module_name == mod_name
+			&& slice_eq_range(s, start, end, item.type_name) {
+			return true
+		}
+	}
+	return false
+}
+
+fn explicit_rule_matches_ident(list []string, file_dir []string, file_canon []string, target_dir string, mod_name string, canon_mod string, imp_path string, src_qual string, sq_start int, sq_end int, s string, t_start int, t_end int) bool {
+	for item in list {
+		mut last_dot := -1
+		for i in 0 .. item.len {
+			if item[i] == `.` {
+				last_dot = i
+			}
+		}
+		if last_dot < 0 {
+			if slice_eq_range(s, t_start, t_end, item) {
+				return true
+			}
+		} else if last_dot > 0 && last_dot + 1 < item.len {
+			if !slice_eq_slice_lt(s, t_start, t_end, item, last_dot + 1, item.len) {
+				continue
+			}
+			if (mod_name != '' && slice_eq_range(item, 0, last_dot, mod_name))
+				|| (canon_mod != '' && slice_eq_range(item, 0, last_dot, canon_mod))
+				|| (imp_path != '' && slice_eq_range(item, 0, last_dot, imp_path))
+				|| (sq_end > sq_start
+					&& slice_eq_slice_lt(item, 0, last_dot, src_qual, sq_start, sq_end))
+				|| (canon_mod != ''
+					&& is_unique_dot_suffix_dir_lt(file_dir, file_canon, target_dir, canon_mod,
+						item, 0, last_dot)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn is_owning_struct_decl(file_dir []string, file_canon []string, dir string, mod_name string, canon_mod string, name string, explicit []string, auto_owning []ModTypeName) bool {
 	if name == '' {
 		return false
 	}
-	return str_in_list(name, explicit) || str_in_list(name, auto_owning)
+	if explicit_rule_matches_ident(explicit, file_dir, file_canon, dir, mod_name, canon_mod, '',
+		'', 0, 0, name, 0, name.len) {
+		return true
+	}
+	return has_mod_type(auto_owning, dir, mod_name, name)
 }
 
-fn is_view_type_expr(t string, explicit_views []string, view_structs []string) bool {
+fn matches_type_set(proj &inspect.Project, file_dir []string, file_canon []string, caller_file_idx int, caller_mod string, raw string, start int, end int, explicit []string, auto_list []ModTypeName) bool {
+	if start >= end {
+		return false
+	}
+	caller_dir := if caller_file_idx >= 0 && caller_file_idx < file_dir.len {
+		file_dir[caller_file_idx]
+	} else {
+		''
+	}
+	caller_canon := if caller_file_idx >= 0 && caller_file_idx < file_canon.len {
+		file_canon[caller_file_idx]
+	} else {
+		caller_mod
+	}
+
+	mut dot := -1
+	for i in start .. end {
+		if raw[i] == `.` {
+			dot = i
+			break
+		}
+	}
+	if dot > start && dot + 1 < end {
+		t_start := dot + 1
+		imp_status, target_dir, target_mod, target_canon, imp_path := resolve_import_target_lt(proj,
+			file_dir, file_canon, caller_file_idx, raw, start, dot)
+		match imp_status {
+			.resolved {
+				if explicit_rule_matches_ident(explicit, file_dir, file_canon, target_dir,
+					target_mod, target_canon, imp_path, raw, start, dot, raw, t_start, end) {
+					return true
+				}
+				return has_mod_type_range(auto_list, target_dir, target_mod, raw, t_start, end)
+			}
+			.unresolved_or_ambiguous {
+				// Never bind an absent or ambiguous import to an unrelated project auto_list type;
+				// allow explicit rules matching the exact unresolved import path or unqualified name.
+				return explicit_rule_matches_ident(explicit, file_dir, file_canon, '', '', '',
+					imp_path, raw, start, dot, raw, t_start, end)
+			}
+			.no_import {
+				if slice_eq_range(raw, start, dot, caller_mod) {
+					if explicit_rule_matches_ident(explicit, file_dir, file_canon, caller_dir,
+						caller_mod, caller_canon, '', raw, start, dot, raw, t_start, end) {
+						return true
+					}
+					return has_mod_type_range(auto_list, caller_dir, caller_mod, raw, t_start,
+						end)
+				}
+				if explicit_rule_matches_ident(explicit, file_dir, file_canon, '', '', '', '',
+					raw, start, dot, raw, t_start, end) {
+					return true
+				}
+				mut found_dir := ''
+				mut match_dirs := 0
+				for item in auto_list {
+					if slice_eq_range(raw, start, dot, item.module_name)
+						&& slice_eq_range(raw, t_start, end, item.type_name) {
+						if match_dirs == 0 {
+							found_dir = item.dir
+							match_dirs = 1
+						} else if item.dir != found_dir {
+							return false
+						}
+					}
+				}
+				return match_dirs == 1
+			}
+		}
+	}
+
+	if explicit_rule_matches_ident(explicit, file_dir, file_canon, caller_dir, caller_mod,
+		caller_canon, '', '', 0, 0, raw, start, end) {
+		return true
+	}
+	return has_mod_type_range(auto_list, caller_dir, caller_mod, raw, start, end)
+}
+
+fn is_owning_type_expr(proj &inspect.Project, file_dir []string, file_canon []string, caller_file_idx int, caller_mod string, t string, explicit []string, auto_owning []ModTypeName) bool {
+	start := clean_type_start(t)
+	end := clean_type_end(t, start)
+	return matches_type_set(proj, file_dir, file_canon, caller_file_idx, caller_mod, t, start,
+		end, explicit, auto_owning)
+}
+
+fn is_view_type_expr(proj &inspect.Project, file_dir []string, file_canon []string, caller_file_idx int, caller_mod string, t string, explicit_views []string, view_structs []ModTypeName) bool {
 	start := clean_type_start(t)
 	end := clean_type_end(t, start)
 	if start >= end {
 		return false
 	}
-	for v in explicit_views {
-		if clean_type_eq(t, v) {
-			return true
-		}
-	}
-	for v in view_structs {
-		if clean_type_eq(t, v) {
-			return true
-		}
+	if matches_type_set(proj, file_dir, file_canon, caller_file_idx, caller_mod, t, start, end,
+		explicit_views, view_structs) {
+		return true
 	}
 	return clean_type_ends_with(t, 'View')
 }

@@ -2,8 +2,7 @@
 
 All notable changes to `radoxv/inspect` are documented in this file.
 
-## [Unreleased]
-
+## 0.3.1
 - **`inspect` (`parser.v`):** eliminate `-gc none` memory leak in struct-method
   resolution on same-module qualified parameters (`mod.Type`), disambiguate
   struct methods across homonymous modules and aliased imports by normalized

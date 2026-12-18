@@ -62,7 +62,7 @@ else
         fi
         if [ -f "$name.v" ]; then
             cp -- "$name.v" "$payload/"
-            for d in architecture api effects lifetimes generate builds profile artifacts spec proof examples; do
+            for d in architecture api effects lifetimes generate builds profile artifacts bom spec proof examples; do
                 [ -d "$d" ] && find "$d" -type f -name '*.v' ! -name '*_test.v' \
                     -exec cp --parents -t "$payload" -- {} +
             done

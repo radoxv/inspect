@@ -106,6 +106,13 @@ ALLOWED_RUNTIME_IMPORTS = {
         'codec.json',
         'memory',
     },
+    'inspect.bom': {
+        'inspect',
+        'base.errors',
+        'codec.json',
+        'kernels.bytes',
+        'memory',
+    },
     'inspect.spec': {
         'inspect',
         'base.errors',
@@ -130,6 +137,7 @@ ALLOWED_ENTRYPOINT_IMPORTS = {
     'inspect.builds',
     'inspect.profile',
     'inspect.artifacts',
+    'inspect.bom',
     'inspect.spec',
     'inspect.proof',
     'base.clock',

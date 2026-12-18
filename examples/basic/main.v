@@ -9,6 +9,7 @@ import inspect
 import inspect.api
 import inspect.architecture
 import inspect.artifacts
+import inspect.bom
 import inspect.builds
 import inspect.effects
 import inspect.generate
@@ -20,7 +21,7 @@ import kernels.cpu
 import state
 
 fn run_tour() ! {
-	assert inspect.version == '0.3.1'
+	assert inspect.version == '0.4.0'
 
 	// 1. Core inspect: SHA-256 digest, ToolchainPin, parse_project, CallGraph, scan
 	pin := inspect.ToolchainPin{
@@ -377,6 +378,47 @@ fn run_tour() ! {
 		prep.destroy()
 	}
 	assert prep.is_verified() && !prep.is_drift_release_gate()
+
+	// 12. BOM: dependency DAG, declarative attestation chains & smoke coverage
+	bom_src := '{"schema_version":1,"organization":"example","libraries":[{"module":"core","tag":"v0.1.0","dependencies":[],"slsa_attested":true,"provenance":"ci"},{"module":"app","tag":"v0.1.0","dependencies":["core"],"slsa_attested":true,"provenance":"ci"}]}'
+	bom_bytes := unsafe { bom_src.str.vbytes(bom_src.len) }
+	bom_lim := bom.BomLimits{
+		max_nodes:       16
+		max_edges:       32
+		max_scenarios:   8
+		max_exceptions:  8
+		max_json_bytes:  16384
+		max_diagnostics: 32
+	}
+	mut bom_man := bom.parse_manifest_json(bom_bytes, bom_lim)!
+	defer {
+		bom_man.destroy()
+	}
+	mut bom_pol := bom.no_policy()
+	defer {
+		bom_pol.destroy()
+	}
+	smoke_src := '{"schema_version":1,"job_name":"smoke","scenarios":[{"name":"app","root_modules":["app"],"exercised_modules":["app","core"]}]}'
+	smoke_bytes := unsafe { smoke_src.str.vbytes(smoke_src.len) }
+	mut bom_smoke := bom.parse_smoke_matrix_json(smoke_bytes, bom_lim)!
+	defer {
+		bom_smoke.destroy()
+	}
+	mut bom_rep := bom.analyze(&bom_man, &bom_pol, &bom_smoke, bom.AnalysisOptions{
+		attestation_mode:        .strict
+		installed_coverage_gate: .enforce_required
+		exercised_coverage_gate: .enforce_required
+	}, bom_lim)!
+	defer {
+		bom_rep.destroy()
+	}
+	assert bom_rep.passed() && bom_rep.signature_check() == .not_run
+		&& !bom_rep.verifies_cryptographic_signatures() && !bom_rep.is_drift_release_gate()
+	bom_json := bom_rep.to_json(bom_lim.max_json_bytes)!
+	defer {
+		unsafe { bom_json.free() }
+	}
+	assert bom_json.len > 0
 	println('inspect tour ok')
 }
 

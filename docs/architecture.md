@@ -9,14 +9,14 @@ zero-FFI, dev/tooling-oriented library supporting both default GC and `-gc none`
 ## 1. Repository Layout
 
 Root-level V module layout (`v.mod` with `name: 'inspect'` alongside `inspect.v`
-and ten submodule directories) ensures identical import paths (`import inspect`,
-`import inspect.architecture`, `import inspect.api`, etc.) inside the repo and
-from external `VMODULES` consumers (verified by `make ext-probe`).
+and eleven submodule directories) ensures identical import paths (`import inspect`,
+`import inspect.architecture`, `import inspect.api`, `import inspect.bom`, etc.)
+inside the repo and from external `VMODULES` consumers (verified by `make ext-probe`).
 
 To prevent collision with V's standard library `vlib/build` (guarded by
 `vlint`'s `build-submodule-vlib-conflict` policy and `tools/check_imports.py`),
 the V6 `build` surface is hosted at `inspect.builds` (`builds/`). None of the
-ten submodule directory names collide with any top-level `vlib` module.
+eleven submodule directory names collide with any top-level `vlib` module.
 
 ```text
 inspect.v                                                     # Layer 0: root `inspect` (digest, lexer/parser, CallGraph, scan)
@@ -25,15 +25,16 @@ api/                                                          # Layer 1: `inspec
 effects/                                                      # Layer 1: `inspect.effects`
 lifetimes/                                                    # Layer 1: `inspect.lifetimes`
 builds/                                                       # Layer 1: `inspect.builds` (V6 `build`)
+bom/                                                          # Layer 1: `inspect.bom` (ecosystem BOM, attestations & smoke coverage)
 spec/                                                         # Layer 1: `inspect.spec`
 generate/                                                     # Layer 2: `inspect.generate`
 profile/                                                      # Layer 2: `inspect.profile` (V6 `build.profile`)
 artifacts/                                                    # Layer 2: `inspect.artifacts` (V6 `build.artifacts`)
 proof/                                                        # Layer 2: `inspect.proof` (V6 `verify.proof`)
-docs/                                                         # Architecture, API, ownership, laws, DRIFT, 11 module specs
-.drift/                                                       # DRIFT 0.3 area config, profile, 11 contracts
+docs/                                                         # Architecture, API, ownership, laws, DRIFT, 12 module specs
+.drift/                                                       # DRIFT 0.3 area config, profile, 12 contracts
 vlint.toml                                                    # Fail-closed vlint policy v2 (gc_none = true)
-examples/basic/                                               # Runnable end-to-end tour across all 11 modules
+examples/basic/                                               # Runnable end-to-end tour across all 12 modules
 tools/                                                        # check_imports, check_docs, test, package, drift bridge & tests
 ```
 
@@ -56,6 +57,7 @@ Layer 1:
   inspect.effects      ──► inspect, base.errors, memory
   inspect.lifetimes    ──► inspect, base.errors, memory, memory.layout
   inspect.builds       ──► inspect, base.errors, codec, kernels.bits, memory
+  inspect.bom          ──► inspect, base.errors, codec.json, kernels.bytes, memory
   inspect.spec         ──► inspect, base.errors, memory, state
 
 Layer 0:
@@ -95,6 +97,7 @@ Rather than duplicating lower-layer primitives:
 | `inspect.builds` | Pinned dep-DAG planning & toolchain/flag-keyed content-addressed cache | OS sandboxing or kernel-level hermetic enforcement |
 | `inspect.profile` | Representative PGO/LTO attribution, safe ISA fallback, remark/size analysis | WCET bounds or portability of unguarded host flags |
 | `inspect.artifacts` | Reproducible manifest digests, valid SPDX/CycloneDX SBOM, SLSA provenance | Cryptographic signing itself or replacement of DRIFT release gates |
+| `inspect.bom` | Iterative BOM DAG metrics, shortest cycle/missing-dep paths, transitive attestation chains & smoke coverage | Cryptographic signature verification (`signature_check == .not_run`) or DRIFT release approval |
 | `inspect.spec` | Bounded BFS/DFS exploration, replayable counterexamples, TLA+/Alloy export | Universal proof beyond the stated state/depth bound |
 | `inspect.proof` | Structured proof obligations, SMT/Lean/SPARK export, fail-closed verdicts | Prover soundness or replacement of DRIFT owner approval |
 
@@ -119,8 +122,9 @@ Disjoint from `base` (`1000..8999`), `memory` (`10000..10999`), `kernels`/
 | `inspect.artifacts` | `90800..90899` |
 | `inspect.spec` | `90900..90999` |
 | `inspect.proof` | `91000..91099` |
+| `inspect.bom` | `91100..91199` |
 
 ## 6. Module Specifications
 
 - [inspect](modules/inspect.md) · [architecture](modules/architecture.md) · [api](modules/api.md) · [effects](modules/effects.md) · [lifetimes](modules/lifetimes.md)
-- [generate](modules/generate.md) · [builds](modules/builds.md) · [profile](modules/profile.md) · [artifacts](modules/artifacts.md) · [spec](modules/spec.md) · [proof](modules/proof.md)
+- [generate](modules/generate.md) · [builds](modules/builds.md) · [profile](modules/profile.md) · [artifacts](modules/artifacts.md) · [bom](modules/bom.md) · [spec](modules/spec.md) · [proof](modules/proof.md)

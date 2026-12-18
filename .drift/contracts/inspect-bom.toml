@@ -1,0 +1,142 @@
+drift = "0.3"
+id = "inspect-bom"
+intent = "Verify inspect.bom: strict codec.json-backed BOM/policy/smoke parsing, iterative shortest-cycle and missing-dependency diagnostics, transitive closure and DAG depth parity (38-library and historical 32-library RV04 snapshots), declarative attestation chains with shortest unattested paths and signature_check == not_run, pinned historical vs strict/stale policy enforcement, clean-room smoke installed/exercised coverage gates, and error-atomic RFC 8259 JSON serialization."
+
+[use]
+profile = "inspect-api@1"
+
+[scope]
+surface = "inspect.bom"
+writes = ["bom_state"]
+reads = []
+indirect = "none"
+
+[bind]
+code = ["bom/*.v"]
+
+[cases.snapshot-38-graph-and-strict-smoke-pass]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_snapshot_38_strict"
+then.ok = true
+then.error_code = ""
+then.status = "not_run"
+then.int_output = 337
+then.int_secondary = 10
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.historical-32-rv04-attestation-chains-and-shortest-paths]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_snapshot_32_rv04"
+then.ok = true
+then.error_code = ""
+then.status = "not_run"
+then.int_output = 273
+then.int_secondary = 2
+then.bool_output = true
+then.bool_secondary = false
+then.text_output = "tensor -> kernels"
+
+[cases.cycle-fixture-fails-closed-with-minimal-path]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_cycle_minimal_path"
+then.ok = false
+then.error_code = "91110"
+then.category = "conflict"
+then.bool_output = false
+then.text_output = "alpha -> beta -> gamma -> alpha"
+
+[cases.missing-dependency-fails-closed-with-diagnostic-path]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_missing_dep_path"
+then.ok = false
+then.error_code = "91109"
+then.category = "conflict"
+then.bool_output = false
+then.text_output = "service -> ghost_lib"
+
+[cases.strict-attestations-rejects-pinned-unattested-module]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_strict_rejects_unattested"
+then.ok = false
+then.error_code = "91111"
+then.category = "conflict"
+then.status = "not_run"
+then.bool_output = false
+
+[cases.unexpected-unattested-tag-mismatch-fails-closed]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_policy_tag_mismatch"
+then.ok = false
+then.error_code = "91111"
+then.category = "conflict"
+then.int_output = 1
+then.bool_output = false
+
+[cases.stale-policy-exception-now-attested-vs-removed]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_policy_stale_modes"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.smoke-exercised-outside-installed-closure-fails-closed]
+at = ["unit"]
+writes = ["bom_state"]
+when.operation = "bom_smoke_outside_closure"
+then.ok = false
+then.error_code = "91111"
+then.category = "conflict"
+then.bool_output = false
+then.text_output = "exercised_outside_installed"
+
+[cases.parser-rejects-duplicate-json-keys-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "bom_parse_duplicate_key"
+then.ok = false
+then.error_code = "91105"
+then.category = "corrupt"
+
+[cases.policy-parser-rejects-unknown-key-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "bom_policy_unknown_key"
+then.ok = false
+then.error_code = "91108"
+then.category = "invalid_input"
+
+[cases.zero-value-inputs-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "bom_zero_inputs_fail_closed"
+then.ok = false
+then.error_code = "91102"
+then.category = "invalid_input"
+then.bool_output = false
+
+[cases.unset-analysis-options-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "bom_unset_options_fail_closed"
+then.ok = false
+then.error_code = "91101"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.to-json-into-undersized-buffer-error-atomic]
+at = ["unit"]
+writes = []
+when.operation = "bom_json_into_undersized_atomic"
+then.ok = false
+then.error_code = "91106"
+then.category = "limit_exceeded"
+then.bool_output = true

@@ -12,12 +12,13 @@ VERSION := $(shell sed -n "s/^[[:space:]]*version: '\(.*\)'[[:space:]]*$$/\1/p" 
 EPOCH := $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
 OUT ?= .build/dist
 BIN ?=
-MODULE_DIRS := architecture api effects lifetimes generate builds profile artifacts spec proof
+MODULE_DIRS := architecture api effects lifetimes generate builds profile artifacts bom spec proof
 FMT_TARGETS := $(wildcard *.v) $(MODULE_DIRS) examples
 VMOD_ROOT := $(CURDIR)/.build/vmodules
 VMODULES_PATH := $(VMOD_ROOT):$(shell dirname '$(CURDIR)'):$(HOME)/.vmodules
+TSAN_TESTS := api/api_test.v generate/generate_test.v effects/effects_test.v effects/scc_worklist_test.v
 
-.PHONY: vmod-shim test fmt vet lsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check package clean
+.PHONY: vmod-shim test fmt vet lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check check-ci package clean
 
 vmod-shim:
 	@mkdir -p '$(VMOD_ROOT)'
@@ -61,7 +62,20 @@ lsan: vmod-shim
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$$out" >/dev/null; \
 	done
 
-# Verify external VMODULES consumer can import inspect + all 10 submodules,
+# Run selected suites under Linux GCC ThreadSanitizer (-gc none).
+tsan: vmod-shim
+	@mkdir -p .build/tsan
+	@for f in $(TSAN_TESTS); do \
+		test -f "$$f" || { echo "missing required TSan test file: $$f" >&2; exit 1; }; \
+		slug="$${f%.v}"; \
+		slug="$${slug//\//_}"; \
+		out=".build/tsan/$$slug"; \
+		echo "[tsan] $$f"; \
+		VMODULES='$(VMODULES_PATH)' '$(V)' -nocache -skip-running -gc none -cc gcc -cflags '-O1 -g -fno-omit-frame-pointer -fsanitize=thread' -o "$$out" "$$f"; \
+		setarch "$$(uname -m)" -R env TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 "$$out"; \
+	done
+
+# Verify external VMODULES consumer can import inspect + all 11 submodules,
 # compile AND execute cleanly under both default GC and -gc none + ASan/LSan/UBSan.
 ext-probe: vmod-shim
 	@tmp='$(CURDIR)/.build/ext-probe.'$$$$; mkdir -p "$$tmp"; \
@@ -103,6 +117,8 @@ bridge-provenance:
 	sha256sum -c --quiet tools/drift/bridges/drift_v/PROVENANCE.sha256
 
 check: check-imports check-docs ext-probe fmt vet test lsan lint drift-check drift-gate bridge-provenance
+
+check-ci: check tsan
 
 package:
 	tools/package.sh inspect '$(VERSION)' '$(EPOCH)' '$(OUT)' $(if $(BIN),'$(BIN)')

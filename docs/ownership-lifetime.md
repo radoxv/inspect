@@ -35,6 +35,7 @@ verified with **0 leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and
 | `inspect.builds` | `BuildPlan`, `BuildCache`, `BuildArtifact`, `BuildGraph`, `InvalidationPlan` |
 | `inspect.profile` | `ProfileData`, `BuildTarget`, `VectorizationReport`, `CodeSizeReport` |
 | `inspect.artifacts` | `Manifest`, `SbomDocument`, `Provenance` |
+| `inspect.bom` | `BomManifest`, `CoveragePolicy`, `SmokeMatrix`, `BomReport` |
 | `inspect.spec` | `Model`, `ExploreReport` |
 | `inspect.proof` | `ProofSpec`, `ProofReport` |
 
@@ -47,14 +48,14 @@ verified with **0 leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and
   the parent container. Callers must **never** free fields of returned records,
   and all borrowed views become invalid upon parent `destroy()` or mutating
   operations such as `BuildCache.put()`.
-- **Caller-owned strings (`Digest.hex`, `spec.export_tla_plus`, `spec.export_alloy`, `proof.export_obligations`, `artifacts.export_slsa_json`):**
+- **Caller-owned strings (`Digest.hex`, `spec.export_tla_plus`, `spec.export_alloy`, `proof.export_obligations`, `artifacts.export_slsa_json`, `bom.BomReport.to_json`):**
   return a freshly allocated `string` owned by the caller; under `-gc none`,
   release it with `unsafe { s.free() }`.
 
 ## 2. Error Teardown & `-gc none` Discipline
 
 - All errors are constructed with `base.errors.new_literal(code, category, '...')`
-  using compile-time literal messages and module-local codes (`90000..91099`).
+  using compile-time literal messages and module-local codes (`90000..91199`).
   Under `-gc none`, release caught errors via `base.errors.destroy_error(err)`.
 - Multi-step constructors guard partial allocations with explicit rollback
   (`mut ok := false; defer { if !ok { ... } }`) so rejected calls leak 0 bytes.
@@ -78,10 +79,10 @@ verified with **0 leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and
   any rejection (invalid policy, uninitialized input, or `err_limit_exceeded`)
   leaves `DiffCache` entries, surface index, eviction order, and counters
   completely untouched.
-- `*_into` buffer writers (`Digest.format_hex_into`, `builds.encode_entry_into`)
-  require `dst.len` (not merely `cap`) to hold the full output before writing
-  any byte; undersized buffers return `err_buffer_too_small` with zero bytes
-  modified.
+- `*_into` buffer writers (`Digest.format_hex_into`, `builds.encode_entry_into`,
+  `bom.BomReport.to_json_into`) require `dst.len` (not merely `cap`) to hold
+  the full output before writing any byte; undersized buffers return
+  `err_buffer_too_small` with zero bytes modified.
 - Failed analyses, diffs, model checks, or evaluations never mutate their input
   owners.
 

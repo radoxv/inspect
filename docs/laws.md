@@ -146,3 +146,22 @@ never reuse internal production predicates as their own oracle.
   `.timeout`, `.unsupported`, or missing, `is_verified() == false`; under
   `.audit_allow_undischarged` or `.audit_allow_unpinned`, `evidence_kind()` is
   `.audit_ev` and `is_verified()` is always `false`.
+
+## 12. `inspect.bom`
+
+- **Permutation Invariance:** permuting the order of libraries or dependencies
+  in `BomManifest` preserves `manifest_digest()`, graph metrics, per-module
+  chains, and emitted JSON byte-for-byte.
+- **Independent Floyd-Warshall / DP / BFS Oracles:** `transitive_pairs_count`,
+  `max_dag_depth`, per-module `transitive_dep_count`, and shortest paths to
+  reachable `slsa_attested == false` modules match independent matrix/BFS
+  reference oracles on seeded random DAGs.
+- **Minimal Canonical Cycle Oracle:** on seeded random cyclic digraphs,
+  `shortest_cycle()` matches an independent minimum-cycle-length oracle,
+  consists solely of genuine BOM edges, and rotates so its lexicographically
+  smallest node is first.
+- **Monotonicity & Strict JSON Validity:** toggling `slsa_attested` from
+  `false` to `true` never shrinks `all_positive_chains()`; adding smoke
+  scenarios never shrinks `installed_union()` or `exercised_union()`;
+  `to_json()` and `to_json_into()` agree byte-for-byte and parse cleanly under
+  `codec.json.parse(..., .reject)`.

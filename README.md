@@ -116,6 +116,7 @@ leak-free under `-gc none` with `make lsan`).
 | [Builds](docs/modules/builds.md) | `import inspect.builds` | Pinned `BuildSpec`, `BuildPlan`, flag/toolchain-keyed `BuildCache`, incremental reverse-dep `BuildGraph` |
 | [Profile](docs/modules/profile.md) | `import inspect.profile` | PGO/LTO `ProfileData`, ISA `BuildTarget`, vector remarks, code-size reports |
 | [Artifacts](docs/modules/artifacts.md) | `import inspect.artifacts` | `Manifest`, SPDX/CycloneDX `SbomDocument`, subject-bound SLSA `Provenance` |
+| [BOM](docs/modules/bom.md) | `import inspect.bom` | `BomManifest`, iterative cycle/closure/depth checks, declarative attestation chains (`signature_check == .not_run`), clean-room smoke coverage |
 | [Spec](docs/modules/spec.md) | `import inspect.spec` | Bounded state-space `Model`, safety/liveness checks, counterexamples, TLA+/Alloy export |
 | [Proof](docs/modules/proof.md) | `import inspect.proof` | `Obligation`/`Assumption`, SMT-LIB2/Lean 4/SPARK export, receipt-bound `ProofReport` |
 
@@ -123,7 +124,7 @@ leak-free under `-gc none` with `make lsan`).
 
 - **Not a sound effect system or borrow checker:** `inspect.effects` marks indirect calls and FFI as `UnknownEdge`; `inspect.lifetimes` is a static `-gc none` audit helper with known false negatives on aliasing and callbacks.
 - **Bounded exploration, not universal proof:** `inspect.spec` explores finite state bounds; `inspect.proof` keeps `unknown`, `timeout`, and `unsupported` strictly distinct from `verified`.
-- **Reproducibility is not a signature:** `inspect.artifacts` separates digest reproducibility from signing authority and does not replace [DRIFT](https://github.com/rad-ox/drift) release governance.
+- **Reproducibility is not a signature:** `inspect.artifacts` separates digest reproducibility from signing authority, `inspect.bom` keeps declarative BOM attestation flags distinct from cryptographic verification (`signature_check == .not_run`), and neither replaces [DRIFT](https://github.com/rad-ox/drift) release governance.
 
 ## Documentation
 
@@ -135,11 +136,12 @@ leak-free under `-gc none` with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (11 contracts / 133
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (12 contracts / 146
 cases).
 
 ```sh
-V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate
+V_C_ERROR_BUG_REPORT_DISABLED=1 make check    # full local verification gate
+V_C_ERROR_BUG_REPORT_DISABLED=1 make check-ci # full gate plus Linux GCC ThreadSanitizer
 make package                                  # reproducible source archive and SHA256SUMS in .build/dist
 ```
 
@@ -154,8 +156,9 @@ make fmt               # check V formatting
 make vet               # reject v vet diagnostics across native production, test, and example files
 make test              # run native unit/law suites and examples (GC default)
 make lsan              # run native suites and examples under -gc none + ASan/LSan/UBSan
+make tsan              # run selected suites under -gc none + Linux GCC ThreadSanitizer
 make lint              # run vlint against vlint.toml
-make drift-check       # validate .drift/ config, profile, and 11 contracts
+make drift-check       # validate .drift/ config, profile, and 12 contracts
 make drift-gate        # run bridge suite + contract mutants + drift gate
 make bridge-provenance # verify SHA-256 digests of vendored tools/drift/bridges/drift_v
 ```

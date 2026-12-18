@@ -9,14 +9,15 @@ owner-approved DRIFT contract checks.
 | Gate | Command | Scope & Claim Boundary |
 | --- | --- | --- |
 | Acyclic DAG & allow-list | `make check-imports` | Enforces 3-layer Phase-07 DAG, `v.mod` allow-list, and zero `drift_v`/`os`/`vlib.log`/`vlib.build` imports |
-| Docs & Quick Start compile | `make check-docs` | Enforces version parity, 11 module specs, link integrity, and Quick Start `-W -gc none -check` |
-| External consumer probe | `make ext-probe` | Compiles and runs an out-of-tree consumer importing all 11 modules under GC and `-gc none` ASan/LSan/UBSan |
+| Docs & Quick Start compile | `make check-docs` | Enforces version parity, 12 module specs, link integrity, and Quick Start `-W -gc none -check` |
+| External consumer probe | `make ext-probe` | Compiles and runs an out-of-tree consumer importing all 12 modules under GC and `-gc none` ASan/LSan/UBSan |
 | Format & Vet | `make fmt`, `make vet` | Verifies canonical `v fmt` and zero `v vet` output across all `.v` files including `*_test.v` |
-| Native unit & law suites | `make test` | Runs all 15 `*_test.v` unit suites, 15 `*_laws_test.v` law/oracle suites (30 suites), and `examples/basic` |
-| Memory & UB sanitizers | `make lsan` | Runs all 30 `*_test.v` suites and `examples/basic` under `-gc none` + GCC ASan/LSan/UBSan (0 leaks) |
-| Static `-gc none` lint | `make lint` | Runs `vlint check-config` and full-tree `vlint --config vlint.toml .` (0 errors, 0 warnings) |
+| Native unit & law suites | `make test` | Runs all 16 `*_test.v` unit suites, 16 `*_laws_test.v` law/oracle suites (32 suites), and `examples/basic` |
+| Memory & UB sanitizers | `make lsan` | Runs all 32 `*_test.v` suites and `examples/basic` under `-gc none` + GCC ASan/LSan/UBSan (0 leaks) |
+| ThreadSanitizer (CI) | `make tsan`, `make check-ci` | Runs `api/api_test.v`, `generate/generate_test.v`, `effects/effects_test.v`, `effects/scc_worklist_test.v` under `-gc none` + Linux GCC TSan (`setarch -R`, `run_tsan: true` in CI) |
+| Static `-gc none` lint | `make lint` | Runs `vlint check-config` and full-tree `vlint --config vlint.toml .` (74/74 rules; 0 errors, 0 warnings) |
 | Bridge provenance | `make bridge-provenance` | Verifies SHA-256 digests of `tools/drift/bridges/drift_v` |
-| DRIFT validation & gate | `make drift-check`, `make drift-gate` | Validates 11 contracts / 133 cases, executes `tools/drift/tests/` under `-gc none`, and checks contract mutants |
+| DRIFT validation & gate | `make drift-check`, `make drift-gate` | Validates 12 contracts / 146 cases, executes `tools/drift/tests/` under `-gc none`, and checks contract mutants |
 | Cross-OS check | `v -os windows -check` / CI Windows job | Verifies Windows compile compatibility locally and native Windows test execution on GitHub Actions CI |
 
 ## Test Design Rules

@@ -4,6 +4,7 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+## 0.4.0
 - **`inspect.bom` (`bom/`):** add pure-V, zero-hardcoded-policy ecosystem BOM
   auditor (`91100..91199`) with strict `codec.json`-backed fail-closed parsing
   (`parse_manifest_json`, `parse_policy_json`, `parse_smoke_matrix_json` plus
@@ -24,9 +25,9 @@ All notable changes to `radoxv/inspect` are documented in this file.
   `make check-ci`, `run_tsan: true` in `.github/workflows/ci.yml`), update
   `vlint.toml` to all 74 rules (`build-prod-lto-perf`,
   `mem-unsafe-mut-alias-hazard`), bump `tools/drift/cli-version` to `0.16.2`,
-  prepare `0.4.0` version parity, and add draft DRIFT contract
+  prepare `0.4.0` version parity, and add owner-approved DRIFT contract
   `.drift/contracts/inspect-bom.toml` + `tools/drift/tests/inspect_bom_drift_test.v`
-  (awaiting explicit owner approval).
+  (13 cases, 62 mutants killed).
 
 ## 0.3.1
 - **`inspect` (`parser.v`):** eliminate `-gc none` memory leak in struct-method

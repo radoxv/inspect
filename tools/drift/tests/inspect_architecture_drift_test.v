@@ -281,6 +281,27 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			bool_sec = rep.claims_complete_safety()
 			observed_writes = ['arch_state']
 		}
+		'arch_unsafe_canonical_ids' {
+			mut proj := inspect.parse_project(arch_pin(), [
+				inspect.SourceInput{ path: 'src/a/internal/a.c.v', content: 'module internal\nfn C.call()\nfn f() { unsafe { nil } }\n' },
+				inspect.SourceInput{ path: 'b/internal/b.v', content: 'module internal\nfn f() { unsafe { nil } }\n' },
+				inspect.SourceInput{ path: 'main.v', content: 'module main\nimport a.internal\n' },
+			], arch_src_limits())!
+			defer { proj.destroy() }
+			mut rep := architecture.audit_unsafe(&proj, architecture.UnsafeAuditConfig{
+				confinement:     .allowlist_only
+				c_ffi_policy:    .allow_c_ffi
+				allowed_modules: ['a.internal']
+				max_sites:       3
+			})!
+			defer { rep.destroy() }
+			int_out = i64(rep.unconfined_count())
+			int_sec = i64(rep.total_sites())
+			last := rep.site_at(2)!
+			bool_out = rep.site_at(0)!.id == 0 && rep.site_at(1)!.id == 1 && last.id == 2
+				&& proj.decl_at(last.enclosing_decl_id)!.name == 'C.call'
+			observed_writes = ['arch_state']
+		}
 		'arch_unsafe_empty_allowlist' {
 			mut proj := inspect.parse_project(arch_pin(), [
 				inspect.SourceInput{
@@ -376,6 +397,7 @@ fn test_inspect_architecture_contract() ! {
 		'unknown-module-transitive-deps-fails-closed',
 		'unsafe-audit-flags-unconfined-module-and-disclaims-safety',
 		'unsafe-audit-empty-allowlist-fails-closed',
+		'unsafe-confinement-uses-canonical-module-and-site-ids',
 		'uninitialized-graph-fails-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{

@@ -12,6 +12,7 @@ pub const err_uninitialized = 90302
 pub const err_limit_exceeded = 90303
 pub const err_out_of_bounds = 90304
 pub const err_project_mismatch = 90305
+pub const err_invalid_site_owner = 90306
 
 pub const effect_none = u32(0)
 pub const effect_alloc = u32(1) << 0
@@ -126,6 +127,7 @@ pub struct FunctionEffects {
 pub:
 	decl_id          int
 	module_name      string
+	canonical_module string
 	receiver_type    string
 	decl_name        string
 	direct           EffectSet
@@ -181,15 +183,23 @@ pub fn (p EffectPolicy) validate() ! {
 // EffectAuditReport holds conservative call-graph effect audit outputs.
 pub struct EffectAuditReport {
 mut:
-	functions    []FunctionEffects
-	capabilities []CapabilityUse
-	unknowns     []UnknownEdge
-	diagnostics  []EffectDiagnostic
-	iters        int
-	prop_mode    PropagationMode
-	sccs         int
-	wl_steps     int
-	initialized  bool
+	functions         []FunctionEffects
+	capabilities      []CapabilityUse
+	unknowns          []UnknownEdge
+	diagnostics       []EffectDiagnostic
+	iters             int
+	prop_mode         PropagationMode
+	sccs              int
+	wl_steps          int
+	noncallable_sites int
+	initialized       bool
+}
+
+fn unsafe_site_function_index(decl_id int, decl_to_fn []int) !int {
+	if decl_id < 0 || decl_id >= decl_to_fn.len {
+		return errors.new_literal(err_invalid_site_owner, .invalid_input, 'unsafe site has no valid enclosing declaration')
+	}
+	return decl_to_fn[decl_id]
 }
 
 // audit runs conservative monotone effect propagation over paired proj and graph
@@ -210,6 +220,9 @@ pub fn audit_with_propagation(proj &inspect.Project, graph &inspect.CallGraph, p
 		return errors.new_literal(err_project_mismatch, .conflict, 'call graph does not match project digest')
 	}
 	policy.validate()!
+	if proj.has_ambiguous_modules() {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'ambiguous canonical module name across distinct directories')
+	}
 	if prop_mode == .unset {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'unset propagation mode')
 	}
@@ -244,6 +257,7 @@ pub fn audit_with_propagation(proj &inspect.Project, graph &inspect.CallGraph, p
 			for f in functions {
 				unsafe {
 					f.module_name.free()
+					f.canonical_module.free()
 					f.receiver_type.free()
 					f.decl_name.free()
 				}
@@ -309,16 +323,16 @@ pub fn audit_with_propagation(proj &inspect.Project, graph &inspect.CallGraph, p
 	}
 
 	// Direct effects from lexical unsafe/FFI sites.
+	mut noncallable_sites := 0
 	site_count := proj.unsafe_site_count()
 	for i in 0 .. site_count {
 		site := proj.unsafe_site_at(i)!
-		if site.enclosing_decl_id < 0 || site.enclosing_decl_id >= decl_to_fn.len {
-			continue
-		}
-		fn_idx := decl_to_fn[site.enclosing_decl_id]
+		fn_idx := unsafe_site_function_index(site.enclosing_decl_id, decl_to_fn)!
 		if fn_idx < 0 {
+			noncallable_sites++
 			continue
 		}
+
 		match site.kind {
 			.unsafe_block, .pointer_cast, .raw_free, .pointer_arith {
 				direct_masks[fn_idx] |= effect_unsafe
@@ -490,9 +504,11 @@ pub fn audit_with_propagation(proj &inspect.Project, graph &inspect.CallGraph, p
 		d := proj.decl_at(callable_decl_indices[fn_idx])!
 		direct_set := new_effect_set(direct_masks[fn_idx])!
 		trans_set := new_effect_set(trans_masks[fn_idx])!
+		name := proj.canonical_module_at(d.file_index)!
 		functions << FunctionEffects{
 			decl_id:          d.id
 			module_name:      clone_str(d.module_name)
+			canonical_module: clone_str(name)
 			receiver_type:    clone_str(d.receiver_type)
 			decl_name:        clone_str(d.name)
 			direct:           direct_set
@@ -524,15 +540,16 @@ pub fn audit_with_propagation(proj &inspect.Project, graph &inspect.CallGraph, p
 
 	ok = true
 	return EffectAuditReport{
-		functions:    functions
-		capabilities: capabilities
-		unknowns:     unknowns
-		diagnostics:  diagnostics
-		iters:        iters
-		prop_mode:    prop_mode
-		sccs:         sccs
-		wl_steps:     wl_steps
-		initialized:  true
+		functions:         functions
+		capabilities:      capabilities
+		unknowns:          unknowns
+		diagnostics:       diagnostics
+		iters:             iters
+		prop_mode:         prop_mode
+		sccs:              sccs
+		wl_steps:          wl_steps
+		noncallable_sites: noncallable_sites
+		initialized:       true
 	}
 }
 
@@ -641,6 +658,7 @@ fn free_functions(mut fns []FunctionEffects) {
 	for f in fns {
 		unsafe {
 			f.module_name.free()
+			f.canonical_module.free()
 			f.receiver_type.free()
 			f.decl_name.free()
 		}
@@ -705,17 +723,22 @@ pub fn (r &EffectAuditReport) function_at(index int) !FunctionEffects {
 	return r.functions[index]
 }
 
-// find_function locates an analyzed function summary by module_name, receiver_type, and exact name.
+// find_function locates a unique summary by exact canonical module, receiver type, and name.
+// Ambiguous identities, including multiple platform declarations, return none.
 pub fn (r &EffectAuditReport) find_function(module_name string, receiver_type string, name string) ?FunctionEffects {
 	if !r.initialized {
 		return none
 	}
-	for f in r.functions {
-		if f.module_name == module_name && f.receiver_type == receiver_type && f.decl_name == name {
-			return f
+	mut found := -1
+	for i, f in r.functions {
+		if f.canonical_module == module_name && f.receiver_type == receiver_type && f.decl_name == name {
+			if found != -1 {
+				return none
+			}
+			found = i
 		}
 	}
-	return none
+	return if found >= 0 { r.functions[found] } else { none }
 }
 
 // capability_count returns the count of tracked capability uses.
@@ -753,6 +776,11 @@ pub fn (r &EffectAuditReport) unknown_edge_at(index int) !UnknownEdge {
 // diagnostic_count returns the number of emitted policy diagnostics.
 pub fn (r &EffectAuditReport) diagnostic_count() int {
 	return r.diagnostics.len
+}
+
+// noncallable_site_count counts unsafe/FFI sites not represented by function effects.
+pub fn (r &EffectAuditReport) noncallable_site_count() int {
+	return r.noncallable_sites
 }
 
 // diagnostic_at returns a borrowed view of diagnostic at index.
@@ -794,5 +822,6 @@ pub fn (mut r EffectAuditReport) destroy() {
 	r.prop_mode = .unset
 	r.sccs = 0
 	r.wl_steps = 0
+	r.noncallable_sites = 0
 	r.initialized = false
 }

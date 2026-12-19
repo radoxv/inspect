@@ -170,6 +170,17 @@ pub enum UnsafeKind {
 	pointer_arith
 }
 
+// UnsafeIdiom classifies the lexical shape of an unsafe block, not its safety.
+pub enum UnsafeIdiom {
+	unset
+	teardown_release
+	nil_literal
+	slice_flag
+	pointer_cast
+	c_call
+	other
+}
+
 // Severity classifies diagnostic severity.
 pub enum Severity {
 	unset
@@ -257,6 +268,16 @@ pub:
 	span            Span
 }
 
+// DeclAttributes records the presence of recognized declaration attributes.
+pub struct DeclAttributes {
+pub:
+	is_unsafe           bool
+	direct_array_access bool
+	is_manualfree       bool
+	is_packed           bool
+	is_typedef          bool
+}
+
 // Decl records a parsed top-level declaration (non-owning view when returned from Project).
 pub struct Decl {
 pub:
@@ -273,6 +294,8 @@ pub:
 	returns_option     bool
 	is_generic         bool
 	is_c_extern        bool
+	is_union           bool
+	attributes         DeclAttributes
 	params             []ParamSpec
 	fields             []FieldDecl
 	enum_variants      []string
@@ -283,13 +306,16 @@ pub:
 	span               Span
 }
 
-// UnsafeSite records one lexical unsafe/FFI site within a SourceFile.
+// UnsafeSite records one lexical unsafe/FFI site. enclosing_decl_id is -1 when
+// the parser cannot attribute the site to an extracted declaration.
 pub struct UnsafeSite {
 pub:
 	id                int
 	file_index        int
 	enclosing_decl_id int
 	kind              UnsafeKind
+	idiom             UnsafeIdiom
+	is_benign         bool
 	symbol            string
 	span              Span
 }
@@ -320,14 +346,17 @@ pub:
 // Project is the single-owner parsed IR container shared across inspect submodules.
 pub struct Project {
 mut:
-	pin          ToolchainPin
-	digest       Digest
-	files        []SourceFile
-	decls        []Decl
-	unsafe_sites []UnsafeSite
-	call_edges   []CallEdge
-	body_facts   []BodyFact
-	initialized  bool
+	pin               ToolchainPin
+	digest            Digest
+	files             []SourceFile
+	decls             []Decl
+	unsafe_sites      []UnsafeSite
+	call_edges        []CallEdge
+	body_facts        []BodyFact
+	file_modules      []string
+	ambiguous_modules bool
+	fact_gaps         int
+	initialized       bool
 }
 
 // parse_project lexes and parses borrowed in-memory V source files under explicit ToolchainPin and SourceLimits.
@@ -347,6 +376,17 @@ pub fn parse_project(pin ToolchainPin, files []SourceInput, limits SourceLimits)
 // is_valid reports whether p is initialized.
 pub fn (p &Project) is_valid() bool {
 	return p.initialized
+}
+
+// fact_gaps_count counts located unsafe blocks with no extracted declaration.
+// A zero count is not a guarantee that every V construct was understood.
+pub fn (p &Project) fact_gaps_count() int {
+	return p.fact_gaps
+}
+
+// claims_complete_safety always returns false; this project is structural IR.
+pub fn (p &Project) claims_complete_safety() bool {
+	return false
 }
 
 // project_digest returns the canonical SHA-256 digest of p's files and toolchain pin.
@@ -373,6 +413,22 @@ pub fn (p &Project) file_at(index int) !SourceFile {
 		return errors.new_literal(err_out_of_bounds, .invalid_input, 'file index out of bounds')
 	}
 	return p.files[index]
+}
+
+// canonical_module_at returns the borrowed, import-resolved module name of a file.
+pub fn (p &Project) canonical_module_at(index int) !string {
+	if !p.initialized {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized project')
+	}
+	if index < 0 || index >= p.file_modules.len {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'file index out of bounds')
+	}
+	return p.file_modules[index]
+}
+
+// has_ambiguous_modules reports a qualified name shared by distinct source directories.
+pub fn (p &Project) has_ambiguous_modules() bool {
+	return p.ambiguous_modules
 }
 
 // decl_count returns the number of parsed top-level declarations.
@@ -568,6 +624,10 @@ pub fn (mut p Project) destroy() {
 	destroy_pin(p.pin)
 	p.pin = ToolchainPin{}
 	p.digest = Digest{}
+	unsafe { p.file_modules.free() }
+	p.file_modules = []string{}
+	p.ambiguous_modules = false
+	p.fact_gaps = 0
 	free_project_slices(mut p.files, mut p.decls, mut p.unsafe_sites, mut p.call_edges, mut
 		p.body_facts)
 	p.initialized = false

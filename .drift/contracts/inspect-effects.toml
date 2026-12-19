@@ -138,6 +138,32 @@ then.ok = false
 then.error_code = "90303"
 then.category = "limit_exceeded"
 
+[cases.reject-out-of-range-unsafe-owner]
+at = ["unit"]
+writes = []
+when.operation = "effects_audit_unowned_unsafe"
+then.ok = false
+then.error_code = "90306"
+then.category = "invalid_input"
+
+[cases.function-lookup-rejects-ambiguous-identity]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_canonical_lookup"
+then.ok = true
+then.text_output = "a.internal"
+then.bool_output = true
+
+[cases.public-unsafe-exposure-witness-and-ratchet]
+at = ["unit"]
+writes = ["effects_state"]
+when.operation = "effects_public_unsafe_exposure"
+then.ok = true
+then.int_output = 2
+then.int_secondary = 2
+then.bool_output = true
+then.bool_secondary = false
+
 [approval]
 behavior_ref = "dr2b:c865d26a8b1c"
 assurance_ref = "dr2a:ce987d6a3dd3"

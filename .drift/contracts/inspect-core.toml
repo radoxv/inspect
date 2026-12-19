@@ -118,6 +118,41 @@ then.text_output = "unsafe-audit"
 then.bool_output = false
 then.bool_secondary = false
 
+[cases.parse-unsafe-declaration-metadata]
+at = ["unit"]
+writes = ["core_state"]
+when.operation = "core_parse_unsafe_attributes"
+then.ok = true
+then.int_output = 5
+then.bool_output = true
+
+[cases.parse-unsafe-full-spans]
+at = ["unit"]
+writes = ["core_state"]
+when.operation = "core_parse_unsafe_spans"
+then.ok = true
+then.int_output = 4
+then.int_secondary = 0
+then.text_output = "unsafe { nil }"
+then.bool_output = false
+
+[cases.parse-unbalanced-delimiters-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_unbalanced"
+when.text_arg = "module m\nfn f() { unsafe { (1 } }\n"
+then.ok = false
+then.error_code = "90005"
+then.category = "invalid_input"
+
+[cases.classify-unsafe-block-idioms]
+at = ["unit"]
+writes = ["core_state"]
+when.operation = "core_classify_unsafe"
+then.ok = true
+then.int_output = 6
+then.int_secondary = 3
+
 [approval]
 behavior_ref = "dr2b:7d1a588a3103"
 assurance_ref = "dr2a:a8a0c3e19277"

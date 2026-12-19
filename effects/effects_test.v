@@ -36,6 +36,22 @@ fn default_policy() EffectPolicy {
 	}
 }
 
+fn test_invalid_unsafe_site_owner_fails_closed() ! {
+	mapping := [0, -1]
+	defer { unsafe { mapping.free() } }
+	ids := [-1, 2]!
+	for id in ids {
+		if _ := unsafe_site_function_index(id, mapping) {
+			assert false
+		} else {
+			assert errors.code_of(err) == 90306
+			errors.destroy_error(err)
+		}
+	}
+	assert unsafe_site_function_index(0, mapping)! == 0
+	assert unsafe_site_function_index(1, mapping)! == -1
+}
+
 fn test_effect_set_basics_and_fail_closed() {
 	zero_set := EffectSet{}
 	assert !zero_set.is_valid()

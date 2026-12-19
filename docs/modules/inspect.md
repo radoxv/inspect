@@ -21,7 +21,7 @@ reused by every submodule.
 | `err_uninitialized` | `90002` | `invalid_input` | Operation called on zero-value or destroyed `Project`/`EdgeList`/`CallGraph`/`ScanReport` |
 | `err_invalid_source` | `90003` | `invalid_input` | Empty files/path, invalid UTF-8, or duplicate source file path |
 | `err_limit_exceeded` | `90004` | `limit_exceeded` | File, byte, token, decl, import, call, body-fact, or finding limit exceeded |
-| `err_parse_failed` | `90005` | `invalid_input` | Unterminated string/block comment or malformed declaration header |
+| `err_parse_failed` | `90005` | `invalid_input` | Unterminated string/block comment, unbalanced delimiters or malformed declaration header |
 | `err_out_of_bounds` | `90006` | `invalid_input` | Index out of range or span out of file bounds |
 | `err_invalid_digest` | `90007` | `invalid_input` | Invalid SHA-256 hex digest string (must be 64 ASCII hex chars) |
 | `err_buffer_too_small` | `90008` | `invalid_input` | Caller `dst.len` shorter than 64 bytes for `format_hex_into` |
@@ -43,6 +43,10 @@ reused by every submodule.
 
 ## Invariants & Epistemic Boundaries
 
+- `Decl.attributes` records `unsafe`, `direct_array_access`, `manualfree`, `packed` and `typedef`; `Decl.is_union` distinguishes unions without changing `DeclKind`.
+- Unsafe block spans are byte ranges from `unsafe` through the closing brace (exclusive end), including blocks in constant initializers, field defaults, and braced string interpolation. C calls in initializers are separate sites. `UnsafeSite.idiom` classifies the lexical shape, and `is_benign` marks only recognized bookkeeping patterns; it is not a proof of safety.
+- `Project.fact_gaps_count()` counts located unsafe blocks that lack an extracted declaration (`enclosing_decl_id == -1`). A zero count is not a completeness claim; `Project.claims_complete_safety()` always returns `false`.
+- `Project.canonical_module_at(i)` returns a borrowed import-resolved module name. `has_ambiguous_modules()` reports collisions between distinct normalized source directories.
 - Every emitted `Finding.span` satisfies `0 <= start_byte <= end_byte <= file.byte_len`, `line >= 1`, `col >= 1`.
 - Dynamic interface dispatch, indirect function-pointer calls, and unresolved C/external calls are classified conservatively (`callee_decl_id == -1`, `CallKind.dynamic_dispatch` / `.indirect_fn_ptr` / `.c_ffi`).
 - Does **not** perform full V type-checking, comptime expansion, or prove memory safety or lifetimes.

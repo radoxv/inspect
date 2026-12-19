@@ -844,101 +844,6 @@ fn parse_norm_dir_arch(path string, dir_end int) NormPathInfoArch {
 	}
 }
 
-fn path_dir_norm_arch(path string) string {
-	mut dir_end := -1
-	for i := path.len - 1; i >= 0; i-- {
-		if is_path_sep(path[i]) {
-			dir_end = i
-			break
-		}
-	}
-	if dir_end < 0 {
-		if path.len >= 2 && is_ascii_alpha_arch(path[0]) && path[1] == `:` {
-			mut dbuf := []u8{len: 2, cap: 2}
-			dbuf[0] = ascii_upper_arch(path[0])
-			dbuf[1] = `:`
-			res := dbuf.bytestr()
-			unsafe { dbuf.free() }
-			return res
-		}
-		return ''
-	}
-	if dir_end == 0 {
-		return clone_str('/')
-	}
-	mut info := parse_norm_dir_arch(path, dir_end)
-	defer {
-		unsafe { info.segs.free() }
-	}
-	if info.root_kind == .relative && info.leading_parents == 0 && info.segs.len == 0 {
-		return ''
-	}
-	mut cap_est := 4 + info.unc_end + info.leading_parents * 3
-	for seg in info.segs {
-		cap_est += (seg.end - seg.start) + 1
-	}
-	mut buf := []u8{cap: cap_est}
-	unsafe { buf.flags.set(.noslices) }
-	mut need_sep := false
-	match info.root_kind {
-		.posix_abs {
-			buf << `/`
-		}
-		.win_drive_abs {
-			buf << info.drive_letter
-			buf << `:`
-			buf << `/`
-		}
-		.win_drive_rel {
-			buf << info.drive_letter
-			buf << `:`
-		}
-		.unc_abs {
-			buf << `/`
-			buf << `/`
-			mut p := 2
-			for p < info.unc_end && is_path_sep(path[p]) {
-				p++
-			}
-			mut prev_sep := false
-			for p < info.unc_end {
-				if is_path_sep(path[p]) {
-					if !prev_sep {
-						buf << `/`
-						prev_sep = true
-					}
-				} else {
-					buf << path[p]
-					prev_sep = false
-				}
-				p++
-			}
-			need_sep = buf.len > 2
-		}
-		.relative {}
-	}
-	for _ in 0 .. info.leading_parents {
-		if need_sep {
-			buf << `/`
-		}
-		buf << `.`
-		buf << `.`
-		need_sep = true
-	}
-	for seg in info.segs {
-		if need_sep {
-			buf << `/`
-		}
-		for k in seg.start .. seg.end {
-			buf << path[k]
-		}
-		need_sep = true
-	}
-	res := buf.bytestr()
-	unsafe { buf.free() }
-	return res
-}
-
 fn qual_module_name(path string, mod_name string) string {
 	mut dir_end := -1
 	for i := path.len - 1; i >= 0; i-- {
@@ -1065,6 +970,9 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized project')
 	}
 	limits.validate()!
+	if proj.has_ambiguous_modules() {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'ambiguous canonical module name across distinct directories')
+	}
 	f_cnt := proj.file_count()
 	if f_cnt == 0 {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'project has no files')
@@ -1076,13 +984,6 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 	mut file_short := []string{cap: f_cnt}
 	defer {
 		unsafe { (&array(&file_short)).free() }
-	}
-	mut file_dir := []string{cap: f_cnt}
-	defer {
-		for s in file_dir {
-			unsafe { s.free() }
-		}
-		unsafe { (&array(&file_dir)).free() }
 	}
 	mut file_canon := []string{cap: f_cnt}
 	defer {
@@ -1097,92 +998,16 @@ pub fn from_project(proj &inspect.Project, limits GraphLimits) !DependencyGraph 
 			return errors.new_literal(err_invalid_config, .invalid_input, 'empty module name in project')
 		}
 		file_short << f.module_name
-		file_dir << path_dir_norm_arch(f.path)
 		file_canon << qual_module_name(f.path, f.module_name)
 		max_node_cap += f.imports.len
 		max_edge_cap += f.imports.len
 	}
-	// Collect distinct dotted import paths once so suffix shortening runs in O(D * F)
-	// rather than rescanning all files per (file, importer, import) triple.
-	mut dotted_imps := []string{cap: max_edge_cap}
-	defer {
-		unsafe { (&array(&dotted_imps)).free() }
-	}
-	for i in 0 .. f_cnt {
-		fi := proj.file_at(i)!
-		for imp in fi.imports {
-			if imp.module_path != '' && str_has_dot(imp.module_path) {
-				dotted_imps << imp.module_path
-			}
-		}
-	}
-	sort_strings_lex(mut dotted_imps)
-
-	mut best_short := []string{len: f_cnt, init: ''}
-	defer {
-		unsafe { (&array(&best_short)).free() }
-	}
-	for di in 0 .. dotted_imps.len {
-		imp_path := dotted_imps[di]
-		if di > 0 && dotted_imps[di - 1] == imp_path {
-			continue
-		}
-		mut has_exact := false
-		mut suf_dir := ''
-		mut suf_dirs := 0
-		for k in 0 .. f_cnt {
-			if file_canon[k] == imp_path {
-				has_exact = true
-				break
-			}
-			if (imp_path == file_short[k] || is_dot_suffix(imp_path, file_short[k]))
-				&& is_dot_suffix(file_canon[k], imp_path) {
-				if suf_dirs == 0 {
-					suf_dir = file_dir[k]
-					suf_dirs = 1
-				} else if file_dir[k] != suf_dir {
-					suf_dirs++
-					break
-				}
-			}
-		}
-		if has_exact || suf_dirs != 1 {
-			continue
-		}
-		for k in 0 .. f_cnt {
-			if file_dir[k] == suf_dir && is_dot_suffix(file_canon[k], imp_path) {
-				if best_short[k] == '' || imp_path.len < best_short[k].len {
-					best_short[k] = imp_path
-				}
-			}
-		}
-	}
-
 	mut resolved_canon := []string{cap: f_cnt}
 	defer {
-		for s in resolved_canon {
-			unsafe { s.free() }
-		}
 		unsafe { (&array(&resolved_canon)).free() }
 	}
 	for i in 0 .. f_cnt {
-		resolved_canon << if best_short[i] != '' {
-			clone_str(best_short[i])
-		} else {
-			clone_str(file_canon[i])
-		}
-	}
-	// Fail closed if two physically distinct normalized directories claim the same dotted canonical
-	// module name. Bare short module names (e.g. multiple `module main` entrypoints) merge as before.
-	for i in 0 .. f_cnt {
-		if !str_has_dot(resolved_canon[i]) {
-			continue
-		}
-		for j in i + 1 .. f_cnt {
-			if resolved_canon[i] == resolved_canon[j] && file_dir[i] != file_dir[j] {
-				return errors.new_literal(err_invalid_config, .invalid_input, 'ambiguous canonical module name across distinct directories')
-			}
-		}
+		resolved_canon << proj.canonical_module_at(i)!
 	}
 
 	mut ok := false
@@ -1706,6 +1531,9 @@ pub fn audit_unsafe(proj &inspect.Project, cfg UnsafeAuditConfig) !UnsafeAuditRe
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized project')
 	}
 	cfg.validate()!
+	if proj.has_ambiguous_modules() {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'ambiguous canonical module name across distinct directories')
+	}
 
 	raw_site_cnt := proj.unsafe_site_count()
 	decl_cnt := proj.decl_count()
@@ -1735,13 +1563,16 @@ pub fn audit_unsafe(proj &inspect.Project, cfg UnsafeAuditConfig) !UnsafeAuditRe
 
 	for i in 0 .. raw_site_cnt {
 		s := proj.unsafe_site_at(i)!
-		f := proj.file_at(s.file_index)!
+		name := proj.canonical_module_at(s.file_index)!
 		mut confined := match cfg.confinement {
 			.deny_all { false }
-			.allowlist_only { is_module_allowed(f.module_name, cfg.allowed_modules) }
+			.allowlist_only { is_module_allowed(name, cfg.allowed_modules) }
 			.unset { false }
 		}
 		if cfg.c_ffi_policy == .forbid_c_ffi && s.kind == .c_call {
+			confined = false
+		}
+		if s.enclosing_decl_id < 0 || s.enclosing_decl_id >= decl_cnt {
 			confined = false
 		}
 		if !confined {
@@ -1752,6 +1583,8 @@ pub fn audit_unsafe(proj &inspect.Project, cfg UnsafeAuditConfig) !UnsafeAuditRe
 			file_index:        s.file_index
 			enclosing_decl_id: s.enclosing_decl_id
 			kind:              s.kind
+			idiom:             s.idiom
+			is_benign:         s.is_benign
 			symbol:            clone_str(s.symbol)
 			span:              s.span
 		}
@@ -1762,10 +1595,10 @@ pub fn audit_unsafe(proj &inspect.Project, cfg UnsafeAuditConfig) !UnsafeAuditRe
 		if d.kind != .c_fn_decl {
 			continue
 		}
-		f := proj.file_at(d.file_index)!
+		name := proj.canonical_module_at(d.file_index)!
 		mut confined := match cfg.confinement {
 			.deny_all { false }
-			.allowlist_only { is_module_allowed(f.module_name, cfg.allowed_modules) }
+			.allowlist_only { is_module_allowed(name, cfg.allowed_modules) }
 			.unset { false }
 		}
 		if cfg.c_ffi_policy == .forbid_c_ffi {
@@ -1775,7 +1608,7 @@ pub fn audit_unsafe(proj &inspect.Project, cfg UnsafeAuditConfig) !UnsafeAuditRe
 			unconfined++
 		}
 		sites << inspect.UnsafeSite{
-			id:                d.id
+			id:                sites.len
 			file_index:        d.file_index
 			enclosing_decl_id: d.id
 			kind:              .c_call

@@ -98,6 +98,15 @@ then.ok = false
 then.error_code = "90102"
 then.category = "invalid_input"
 
+[cases.unsafe-confinement-uses-canonical-module-and-site-ids]
+at = ["unit"]
+writes = ["arch_state"]
+when.operation = "arch_unsafe_canonical_ids"
+then.ok = true
+then.int_output = 1
+then.int_secondary = 3
+then.bool_output = true
+
 [approval]
 behavior_ref = "dr2b:737f35f2278b"
 assurance_ref = "dr2a:97b8f5c0d182"

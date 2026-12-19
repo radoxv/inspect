@@ -185,6 +185,135 @@ fn test_parse_project_extracts_decls_imports_facts_and_spans() {
 	assert !proj.is_valid()
 }
 
+fn test_parse_unsafe_declaration_facts() ! {
+	src := 'module m
+@[packed; typedef]
+pub union C.Pair {
+	value &int = unsafe { nil }
+}
+// lock retains its doc through stacked attributes.
+@[unsafe]
+@[direct_array_access; manualfree]
+fn (p Pair) lock() {
+	unsafe // separate the keyword from the brace
+	{
+		defer { unsafe { nil } }
+	}
+}
+const c = (
+	unsafe { nil }
+)
+struct Ordinary {}
+'
+	inputs := [SourceInput{ path: 'm.v', content: src }]
+	defer { unsafe { inputs.free() } }
+	mut p := parse_project(sample_pin(), inputs, default_limits())!
+	defer { p.destroy() }
+	pair := p.decl_at(0)!
+	method := p.decl_at(1)!
+	c := p.decl_at(2)!
+	ordinary := p.decl_at(3)!
+	assert pair.kind == .struct_decl && pair.is_union && pair.name == 'C.Pair'
+	assert pair.attributes.is_packed && pair.attributes.is_typedef
+	assert method.name == 'lock' && method.has_doc && method.has_unsafe_body
+	assert method.attributes.is_unsafe && method.attributes.direct_array_access
+		&& method.attributes.is_manualfree
+	assert !c.attributes.is_unsafe && !ordinary.attributes.is_packed && !ordinary.is_union
+	assert p.unsafe_site_count() == 4
+	assert p.fact_gaps_count() == 0 && !p.claims_complete_safety()
+	mut seen_owners := [0, 0, 0]!
+	for i in 0 .. p.unsafe_site_count() {
+		site := p.unsafe_site_at(i)!
+		owner := p.decl_at(site.enclosing_decl_id)!
+		assert site.kind == .unsafe_block
+		assert owner.span.start_byte <= site.span.start_byte && site.span.end_byte <= owner.span.end_byte
+		text := src[site.span.start_byte..site.span.end_byte]
+		assert text == 'unsafe { nil }'
+			|| text == 'unsafe // separate the keyword from the brace\n\t{\n\t\tdefer { unsafe { nil } }\n\t}'
+		unsafe { text.free() }
+		seen_owners[owner.id]++
+	}
+	assert seen_owners == [1, 2, 1]!
+}
+
+fn test_parse_rejects_unbalanced_delimiters() {
+	sources := ['module m\nfn f() { unsafe { nil }', 'module m\nfn f() { unsafe { (nil } }',
+		'module m\n@[unsafe\nfn f() {}', 'module m\nstruct S { field &int = unsafe { nil }',
+		'module m\nconst c = unsafe { [1) }']!
+	for src in sources {
+		inputs := [SourceInput{ path: 'm.v', content: src }]
+		if mut p := parse_project(sample_pin(), inputs, default_limits()) {
+			p.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_parse_failed
+			errors.destroy_error(err)
+		}
+		unsafe { inputs.free() }
+	}
+}
+
+fn test_parse_unsafe_inventory_does_not_hide_mixed_operations() ! {
+	files := [
+		SourceInput{
+			path:    'm.v'
+			content: 'module m\nfn f() {\n unsafe { x.free(); free(p); v_realloc(p, n); a.realloc_data(n); tos5(p); &u8(p) }\n unsafe {\n  x.free()\n  *p = 1\n }\n}\n'
+		},
+	]
+	defer { unsafe { files.free() } }
+	mut p := parse_project(sample_pin(), files, default_limits())!
+	defer { p.destroy() }
+	block := p.unsafe_site_at(0)!
+	assert block.idiom == .pointer_cast && !block.is_benign
+	names := ['x.free', 'free', 'v_realloc', 'a.realloc_data', 'tos5', '&u8']!
+	assert p.unsafe_site_count() == names.len + 3
+	for i, name in names {
+		site := p.unsafe_site_at(i + 1)!
+		assert site.symbol == name && !site.is_benign
+	}
+	mixed := p.unsafe_site_at(names.len + 1)!
+	assert mixed.kind == .unsafe_block && !mixed.is_benign
+}
+
+fn test_parse_interpolations_and_unowned_sites() ! {
+	src := r"module m
+__global first = unsafe { nil }
+__global second = unsafe { nil }
+struct Record {
+	value int = unsafe { C.default_value() }
+}
+fn render() string {
+	return 'outer ${unsafe { 'nested }' }}'
+}
+"
+	files := [SourceInput{ path: 'm.v', content: src }]
+	defer { unsafe { files.free() } }
+	mut p := parse_project(sample_pin(), files, default_limits())!
+	defer { p.destroy() }
+	assert p.fact_gaps_count() == 2
+	mut unowned := 0
+	mut ffi := 0
+	mut interpolation := 0
+	for i in 0 .. p.unsafe_site_count() {
+		site := p.unsafe_site_at(i)!
+		if site.span.line == 2 || site.span.line == 3 {
+			assert site.enclosing_decl_id == -1
+			unowned++
+		} else if site.kind == .c_call {
+			assert site.symbol == 'C.default_value'
+			assert p.decl_at(site.enclosing_decl_id)!.name == 'Record'
+			ffi++
+		} else if site.span.line == 8 {
+			assert p.decl_at(site.enclosing_decl_id)!.name == 'render'
+			text := src[site.span.start_byte..site.span.end_byte]
+			assert text == "unsafe { 'nested }' }"
+			unsafe { text.free() }
+			interpolation++
+		}
+	}
+	assert unowned == 2 && ffi == 1 && interpolation == 1
+}
+
 fn test_parse_project_fail_closed_cases() ! {
 	bad_pin := ToolchainPin{
 		v_version:   '0.5.3'

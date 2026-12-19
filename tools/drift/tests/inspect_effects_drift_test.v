@@ -282,6 +282,72 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'effects_audit_unowned_unsafe' {
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{ path: 'm.v', content: 'module m\n__global g = unsafe { nil }\nfn f() {}\n' },
+			], drift_limits())!
+			defer { proj.destroy() }
+			mut cg := inspect.build_call_graph(&proj)!
+			defer { cg.destroy() }
+			if mut report := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+			}) {
+				report.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_canonical_lookup' {
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{ path: 'a/internal/a_nix.c.v', content: 'module internal\nfn f() {}\nfn variant() {}\n' },
+				inspect.SourceInput{ path: 'a/internal/a_windows.c.v', content: 'module internal\nfn variant() {}\n' },
+				inspect.SourceInput{ path: 'b/internal/b.v', content: 'module internal\nfn f() {}\n' },
+			], drift_limits())!
+			defer { proj.destroy() }
+			mut cg := inspect.build_call_graph(&proj)!
+			defer { cg.destroy() }
+			mut report := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+			})!
+			defer { report.destroy() }
+			f := report.find_function('a.internal', '', 'f') or { return error('missing canonical function') }
+			text_out = f.canonical_module.clone()
+			bool_out = report.find_function('a.internal', '', 'variant') == none
+				&& report.find_function('internal', '', 'f') == none
+				&& report.find_function('b.internal', '', 'f') != none
+			observed_writes = ['effects_state']
+		}
+		'effects_public_unsafe_exposure' {
+			src := 'module m\npub fn entry() { leaf() }\n@[unsafe]\nfn leaf() { external_call() }\n'
+			mut proj := inspect.parse_project(drift_pin(), [inspect.SourceInput{ path: 'm.v', content: src }], drift_limits())!
+			defer { proj.destroy() }
+			mut cg := inspect.build_call_graph(&proj)!
+			defer { cg.destroy() }
+			mut report := effects.project_public_unsafe(&proj, &cg, effects.ExposureLimits{
+				max_entries:       2
+				max_witness_steps: 4
+			})!
+			defer { report.destroy() }
+			baseline := report.baseline_text()!
+			defer { unsafe { baseline.free() } }
+			int_out = i64(report.len())
+			if report.len() > 0 {
+				int_sec = i64(report.at(0)!.witness.len)
+			}
+			diff := report.compare_baseline(baseline)!
+			bool_out = diff.added == 0 && diff.removed == 0
+			bool_sec = report.passed()
+			observed_writes = ['effects_state']
+		}
 		'effects_audit_uninitialized' {
 			zero_proj := inspect.Project{}
 			zero_cg := inspect.CallGraph{}
@@ -576,6 +642,9 @@ fn test_inspect_effects_contract() ! {
 		'round-robin-budget-contract-preserved',
 		'scc-worklist-unset-propagation-mode-fails-closed',
 		'scc-worklist-diagnostic-limit-fails-closed',
+		'reject-out-of-range-unsafe-owner',
+		'function-lookup-rejects-ambiguous-identity',
+		'public-unsafe-exposure-witness-and-ratchet',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-effects'

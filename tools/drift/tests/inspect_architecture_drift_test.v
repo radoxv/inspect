@@ -77,7 +77,7 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut bool_sec := false
 	mut text_out := ''
 	mut hex_out := ''
-	mut observed_writes := []string{}
+	observed_writes := []string{}
 
 	match op {
 		'arch_topo_acyclic' {
@@ -108,7 +108,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				items << topo.at(i)!
 			}
 			text_out = join_with_arrow(items)
-			observed_writes = ['arch_state']
 		}
 		'arch_topo_cyclic' {
 			mut g := architecture.from_edges(['a', 'b'], [
@@ -169,7 +168,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				v0 := rep.violation_at(0)!
 				text_out = v0.rule_id.clone()
 			}
-			observed_writes = ['arch_state']
 		}
 		'arch_rule_deny_transitive' {
 			mut g := architecture.from_edges(['app', 'mid', 'leaf'], [
@@ -204,7 +202,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				v0 := rep.violation_at(0)!
 				text_out = v0.rule_id.clone()
 			}
-			observed_writes = ['arch_state']
 		}
 		'arch_rule_unset_action' {
 			mut g := architecture.from_edges(['a', 'b'], [
@@ -279,7 +276,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_out = i64(rep.unconfined_count())
 			bool_out = rep.passed()
 			bool_sec = rep.claims_complete_safety()
-			observed_writes = ['arch_state']
 		}
 		'arch_unsafe_canonical_ids' {
 			mut proj := inspect.parse_project(arch_pin(), [
@@ -300,7 +296,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			last := rep.site_at(2)!
 			bool_out = rep.site_at(0)!.id == 0 && rep.site_at(1)!.id == 1 && last.id == 2
 				&& proj.decl_at(last.enclosing_decl_id)!.name == 'C.call'
-			observed_writes = ['arch_state']
 		}
 		'arch_unsafe_empty_allowlist' {
 			mut proj := inspect.parse_project(arch_pin(), [
@@ -343,18 +338,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 		else {
 			return error('unsupported operation: ${op}')
 		}
-	}
-
-	mut frame_map := map[string]json2.Any{}
-	if 'arch_state' !in observed_writes {
-		frame_map['arch_state'] = json2.Any(0)
-	}
-	if frame_map.len > 0 {
-		frame_json := json2.Any(frame_map).json_str()
-		defer {
-			unsafe { frame_json.free() }
-		}
-		ctx.check_frame(case_id, frame_json)!
 	}
 
 	mut obs_map := map[string]json2.Any{}

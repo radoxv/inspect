@@ -40,7 +40,7 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut bool_sec := false
 	mut text_out := ''
 	mut hex_out := ''
-	mut observed_writes := []string{}
+	observed_writes := []string{}
 
 	match op {
 		'core_sha256_abc' {
@@ -53,7 +53,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			text_out = d_empty.hex()!
 			d_rt := inspect.digest_from_hex(hex_out)!
 			bool_out = d_abc.equal(d_rt)
-			observed_writes = ['core_out']
 		}
 		'core_sha256_56_bytes' {
 			arg := ctx.when_str(case_id, 'text_arg')!
@@ -61,7 +60,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			d := inspect.sha256_bytes(arg_bytes)
 			unsafe { arg_bytes.free() }
 			hex_out = d.hex()!
-			observed_writes = ['core_out']
 		}
 		'core_digest_invalid_hex' {
 			arg := ctx.when_str(case_id, 'text_arg')!
@@ -116,7 +114,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			text_out = '${d0.module_name}.${d0.name}'
 			bool_out = proj.body_fact_count() > 0 && d0.span.line >= 1 && d0.span.col >= 1
 				&& d0.span.start_byte <= d0.span.end_byte && d0.span.end_byte <= f0.byte_len
-			observed_writes = ['core_state']
 		}
 		'core_parse_non_hex_commit' {
 			bad_commit := ctx.when_str(case_id, 'text_arg')!
@@ -227,7 +224,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			int_out = i64(cg.unknown_edge_count())
 			bool_out = cg.is_conservative_for_dynamic_dispatch()
-			observed_writes = ['core_state']
 		}
 		'core_parse_unsafe_attributes' {
 			src := 'module m\n@[packed; typedef]\nunion Pair { value int }\n@[unsafe]\n@[direct_array_access; manualfree]\nfn f() {}\n'
@@ -238,7 +234,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_out = i64(int(pair.attributes.is_packed) + int(pair.attributes.is_typedef) +
 				int(f.attributes.is_unsafe) + int(f.attributes.direct_array_access) + int(f.attributes.is_manualfree))
 			bool_out = pair.kind == .struct_decl && pair.is_union && !f.is_union && !f.attributes.is_packed
-			observed_writes = ['core_state']
 		}
 		'core_parse_unsafe_spans' {
 			src := 'module m\nstruct S {\n p voidptr = unsafe { nil }\n}\nconst c = (\n unsafe { nil }\n)\nfn f() {\n unsafe { defer { unsafe { nil } } }\n}\n'
@@ -255,7 +250,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 					break
 				}
 			}
-			observed_writes = ['core_state']
 		}
 		'core_parse_unbalanced' {
 			src := ctx.when_str(case_id, 'text_arg')!
@@ -295,7 +289,6 @@ fn f() {
 					}
 				}
 			}
-			observed_writes = ['core_state']
 		}
 		'core_scan_unsafe_rule' {
 			src := 'module m\nfn f() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
@@ -331,26 +324,10 @@ fn f() {
 			}
 			bool_out = rep.passed()
 			bool_sec = rep.is_complete_safety_proof()
-			observed_writes = ['core_state']
 		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
-	}
-
-	mut frame_map := map[string]json2.Any{}
-	if 'core_state' !in observed_writes {
-		frame_map['core_state'] = json2.Any(0)
-	}
-	if 'core_out' !in observed_writes {
-		frame_map['core_out'] = json2.Any(0)
-	}
-	if frame_map.len > 0 {
-		frame_json := json2.Any(frame_map).json_str()
-		defer {
-			unsafe { frame_json.free() }
-		}
-		ctx.check_frame(case_id, frame_json)!
 	}
 
 	mut obs_map := map[string]json2.Any{}

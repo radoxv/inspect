@@ -7,7 +7,7 @@ profile = "inspect-api@1"
 
 [scope]
 surface = "inspect.architecture"
-writes = ["arch_state"]
+writes = []
 reads = []
 indirect = "none"
 
@@ -16,7 +16,7 @@ code = ["architecture/*.v"]
 
 [cases.acyclic-dag-topological-order]
 at = ["unit"]
-writes = ["arch_state"]
+writes = []
 when.operation = "arch_topo_acyclic"
 then.ok = true
 then.error_code = ""
@@ -37,7 +37,7 @@ then.text_output = "a->b->a"
 
 [cases.deny-direct-rule-flags-forbidden-edge]
 at = ["unit"]
-writes = ["arch_state"]
+writes = []
 when.operation = "arch_rule_deny_direct"
 then.ok = true
 then.error_code = ""
@@ -47,7 +47,7 @@ then.text_output = "no-core-to-ui"
 
 [cases.deny-transitive-rule-catches-indirect-path]
 at = ["unit"]
-writes = ["arch_state"]
+writes = []
 when.operation = "arch_rule_deny_transitive"
 then.ok = true
 then.error_code = ""
@@ -74,7 +74,7 @@ then.category = "not_found"
 
 [cases.unsafe-audit-flags-unconfined-module-and-disclaims-safety]
 at = ["unit"]
-writes = ["arch_state"]
+writes = []
 when.operation = "arch_unsafe_audit_unconfined"
 then.ok = true
 then.error_code = ""
@@ -100,7 +100,7 @@ then.category = "invalid_input"
 
 [cases.unsafe-confinement-uses-canonical-module-and-site-ids]
 at = ["unit"]
-writes = ["arch_state"]
+writes = []
 when.operation = "arch_unsafe_canonical_ids"
 then.ok = true
 then.int_output = 1
@@ -108,7 +108,7 @@ then.int_secondary = 3
 then.bool_output = true
 
 [approval]
-behavior_ref = "dr2b:737f35f2278b"
+behavior_ref = "dr2b:8c45b87640ce"
 assurance_ref = "dr2a:97b8f5c0d182"
 by = "Lukasz Radkiewicz"
-at = 2026-12-11T19:55:51Z
+at = 2026-12-19T17:26:51Z

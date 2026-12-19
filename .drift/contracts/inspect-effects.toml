@@ -7,7 +7,7 @@ profile = "inspect-api@1"
 
 [scope]
 surface = "inspect.effects"
-writes = ["effects_state"]
+writes = []
 reads = []
 indirect = "none"
 
@@ -33,7 +33,7 @@ then.category = "invalid_input"
 
 [cases.transitive-propagation-inherits-callee-unsafe-effect]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_audit_transitive_unsafe"
 then.ok = true
 then.error_code = ""
@@ -42,7 +42,7 @@ then.bool_secondary = false
 
 [cases.dynamic-or-ffi-call-records-unknown-edge]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_audit_unknown_edge"
 then.ok = true
 then.error_code = ""
@@ -52,7 +52,7 @@ then.bool_secondary = false
 
 [cases.forbid-effects-policy-triggers-diagnostic]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_audit_forbid_unsafe"
 then.ok = true
 then.error_code = ""
@@ -62,7 +62,7 @@ then.text_output = "caller"
 
 [cases.pure-function-observed-pure-still-disclaims-soundness]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_audit_pure_fn"
 then.ok = true
 then.error_code = ""
@@ -95,7 +95,7 @@ then.category = "invalid_input"
 
 [cases.scc-worklist-deep-chain-converges-in-one-pass]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_scc_deep_chain"
 then.ok = true
 then.error_code = ""
@@ -106,7 +106,7 @@ then.bool_secondary = false
 
 [cases.scc-worklist-cyclic-clusters-match-round-robin]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_scc_cyclic_parity"
 then.ok = true
 then.error_code = ""
@@ -148,7 +148,7 @@ then.category = "invalid_input"
 
 [cases.function-lookup-rejects-ambiguous-identity]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_canonical_lookup"
 then.ok = true
 then.text_output = "a.internal"
@@ -156,7 +156,7 @@ then.bool_output = true
 
 [cases.public-unsafe-exposure-witness-and-ratchet]
 at = ["unit"]
-writes = ["effects_state"]
+writes = []
 when.operation = "effects_public_unsafe_exposure"
 then.ok = true
 then.int_output = 2
@@ -165,7 +165,7 @@ then.bool_output = true
 then.bool_secondary = false
 
 [approval]
-behavior_ref = "dr2b:c865d26a8b1c"
+behavior_ref = "dr2b:cca164501a29"
 assurance_ref = "dr2a:ce987d6a3dd3"
 by = "Lukasz Radkiewicz"
-at = 2026-12-16T15:06:38Z
+at = 2026-12-19T17:26:51Z

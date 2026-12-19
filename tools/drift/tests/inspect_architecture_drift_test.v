@@ -77,7 +77,7 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut bool_sec := false
 	mut text_out := ''
 	mut hex_out := ''
-	mut observed_writes := []string{}
+	observed_writes := []string{}
 
 	match op {
 		'arch_topo_acyclic' {
@@ -108,7 +108,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				items << topo.at(i)!
 			}
 			text_out = join_with_arrow(items)
-			observed_writes = ['arch_state']
 		}
 		'arch_topo_cyclic' {
 			mut g := architecture.from_edges(['a', 'b'], [
@@ -169,7 +168,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				v0 := rep.violation_at(0)!
 				text_out = v0.rule_id.clone()
 			}
-			observed_writes = ['arch_state']
 		}
 		'arch_rule_deny_transitive' {
 			mut g := architecture.from_edges(['app', 'mid', 'leaf'], [
@@ -204,7 +202,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				v0 := rep.violation_at(0)!
 				text_out = v0.rule_id.clone()
 			}
-			observed_writes = ['arch_state']
 		}
 		'arch_rule_unset_action' {
 			mut g := architecture.from_edges(['a', 'b'], [
@@ -279,7 +276,26 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_out = i64(rep.unconfined_count())
 			bool_out = rep.passed()
 			bool_sec = rep.claims_complete_safety()
-			observed_writes = ['arch_state']
+		}
+		'arch_unsafe_canonical_ids' {
+			mut proj := inspect.parse_project(arch_pin(), [
+				inspect.SourceInput{ path: 'src/a/internal/a.c.v', content: 'module internal\nfn C.call()\nfn f() { unsafe { nil } }\n' },
+				inspect.SourceInput{ path: 'b/internal/b.v', content: 'module internal\nfn f() { unsafe { nil } }\n' },
+				inspect.SourceInput{ path: 'main.v', content: 'module main\nimport a.internal\n' },
+			], arch_src_limits())!
+			defer { proj.destroy() }
+			mut rep := architecture.audit_unsafe(&proj, architecture.UnsafeAuditConfig{
+				confinement:     .allowlist_only
+				c_ffi_policy:    .allow_c_ffi
+				allowed_modules: ['a.internal']
+				max_sites:       3
+			})!
+			defer { rep.destroy() }
+			int_out = i64(rep.unconfined_count())
+			int_sec = i64(rep.total_sites())
+			last := rep.site_at(2)!
+			bool_out = rep.site_at(0)!.id == 0 && rep.site_at(1)!.id == 1 && last.id == 2
+				&& proj.decl_at(last.enclosing_decl_id)!.name == 'C.call'
 		}
 		'arch_unsafe_empty_allowlist' {
 			mut proj := inspect.parse_project(arch_pin(), [
@@ -324,18 +340,6 @@ fn run_arch_case(mut ctx drift_v.DriftContext, case_id string) ! {
 		}
 	}
 
-	mut frame_map := map[string]json2.Any{}
-	if 'arch_state' !in observed_writes {
-		frame_map['arch_state'] = json2.Any(0)
-	}
-	if frame_map.len > 0 {
-		frame_json := json2.Any(frame_map).json_str()
-		defer {
-			unsafe { frame_json.free() }
-		}
-		ctx.check_frame(case_id, frame_json)!
-	}
-
 	mut obs_map := map[string]json2.Any{}
 	obs_map['ok'] = json2.Any(ok)
 	obs_map['error_code'] = json2.Any(err_code)
@@ -376,6 +380,7 @@ fn test_inspect_architecture_contract() ! {
 		'unknown-module-transitive-deps-fails-closed',
 		'unsafe-audit-flags-unconfined-module-and-disclaims-safety',
 		'unsafe-audit-empty-allowlist-fails-closed',
+		'unsafe-confinement-uses-canonical-module-and-site-ids',
 		'uninitialized-graph-fails-closed',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{

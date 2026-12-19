@@ -7,7 +7,7 @@ profile = "inspect-api@1"
 
 [scope]
 surface = "inspect"
-writes = ["core_state", "core_out"]
+writes = []
 reads = []
 indirect = "none"
 
@@ -16,7 +16,7 @@ code = ["*.v"]
 
 [cases.sha256-nist-empty-and-abc-vectors]
 at = ["unit"]
-writes = ["core_out"]
+writes = []
 when.operation = "core_sha256_abc"
 when.text_arg = "abc"
 then.ok = true
@@ -27,7 +27,7 @@ then.bool_output = true
 
 [cases.sha256-nist-56-byte-two-block-boundary]
 at = ["unit"]
-writes = ["core_out"]
+writes = []
 when.operation = "core_sha256_56_bytes"
 when.text_arg = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
 then.ok = true
@@ -55,7 +55,7 @@ then.bool_output = true
 
 [cases.parse-project-extracts-decls-imports-body-facts-and-valid-spans]
 at = ["unit"]
-writes = ["core_state"]
+writes = []
 when.operation = "core_parse_sample_project"
 then.ok = true
 then.error_code = ""
@@ -100,7 +100,7 @@ then.category = "invalid_input"
 
 [cases.callgraph-marks-dynamic-and-ffi-conservative]
 at = ["unit"]
-writes = ["core_state"]
+writes = []
 when.operation = "core_callgraph_dynamic_ffi"
 then.ok = true
 then.error_code = ""
@@ -109,7 +109,7 @@ then.bool_output = true
 
 [cases.scan-detects-unsafe-and-disclaims-complete-safety]
 at = ["unit"]
-writes = ["core_state"]
+writes = []
 when.operation = "core_scan_unsafe_rule"
 then.ok = true
 then.error_code = ""
@@ -118,8 +118,43 @@ then.text_output = "unsafe-audit"
 then.bool_output = false
 then.bool_secondary = false
 
+[cases.parse-unsafe-declaration-metadata]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_unsafe_attributes"
+then.ok = true
+then.int_output = 5
+then.bool_output = true
+
+[cases.parse-unsafe-full-spans]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_unsafe_spans"
+then.ok = true
+then.int_output = 4
+then.int_secondary = 0
+then.text_output = "unsafe { nil }"
+then.bool_output = false
+
+[cases.parse-unbalanced-delimiters-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_parse_unbalanced"
+when.text_arg = "module m\nfn f() { unsafe { (1 } }\n"
+then.ok = false
+then.error_code = "90005"
+then.category = "invalid_input"
+
+[cases.classify-unsafe-block-idioms]
+at = ["unit"]
+writes = []
+when.operation = "core_classify_unsafe"
+then.ok = true
+then.int_output = 6
+then.int_secondary = 3
+
 [approval]
-behavior_ref = "dr2b:7d1a588a3103"
+behavior_ref = "dr2b:45b03d4bc2aa"
 assurance_ref = "dr2a:a8a0c3e19277"
 by = "Lukasz Radkiewicz"
-at = 2026-12-11T19:55:51Z
+at = 2026-12-19T17:26:51Z

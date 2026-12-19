@@ -4,6 +4,16 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+- **Unsafe audit:** capture declaration annotations, unions and complete unsafe
+  block spans; classify idioms, use canonical module confinement, and project
+  public unsafe/FFI/unknown effects with deterministic witnesses and a baseline ratchet.
+  `python3 tools/check_unsafe_ast.py --max-other-percent 10 --check-ratchet-repo ../security . ../security ../memory`
+  compares the current tracked `inspect` sources and sibling Git snapshots against
+  the pinned compiler AST, retaining both compile-time branches, and self-tests
+  the in-memory ratchet (it does not enforce a stored baseline).
+- **Breaking configuration change:** unsafe confinement allowlists and effect
+  function lookups now require canonical module names such as `a.internal`
+  instead of ambiguous short names such as `internal`.
 
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
 ## 0.4.0

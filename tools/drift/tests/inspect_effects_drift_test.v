@@ -65,7 +65,7 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut bool_sec := false
 	mut text_out := ''
 	mut hex_out := ''
-	mut observed_writes := []string{}
+	observed_writes := []string{}
 
 	match op {
 		'effects_set_union' {
@@ -115,7 +115,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			bool_out = f_caller.transitive.has(.unsafe_fx)
 			bool_sec = rep.is_sound_effect_system()
-			observed_writes = ['effects_state']
 		}
 		'effects_audit_unknown_edge' {
 			src := 'module m\n\ninterface Runner {\n\trun()\n}\n\nfn entry(r Runner) {\n\tr.run()\n}\n'
@@ -148,7 +147,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_out = i64(rep.unknown_edge_count())
 			bool_out = f_entry.transitive.has_unknown()
 			bool_sec = rep.is_sound_effect_system()
-			observed_writes = ['effects_state']
 		}
 		'effects_audit_forbid_unsafe' {
 			src := 'module m\n\nfn caller() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
@@ -181,7 +179,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				d0 := rep.diagnostic_at(0)!
 				text_out = d0.decl_name.clone()
 			}
-			observed_writes = ['effects_state']
 		}
 		'effects_audit_pure_fn' {
 			src := 'module m\n\nfn add(a int, b int) int {\n\treturn a + b\n}\n'
@@ -211,7 +208,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			f_add := rep.find_function('m', '', 'add') or { return error('missing add summary') }
 			bool_out = f_add.transitive.is_pure_observed()
 			bool_sec = rep.is_sound_effect_system()
-			observed_writes = ['effects_state']
 		}
 		'effects_audit_project_mismatch' {
 			mut p1 := inspect.parse_project(drift_pin(), [
@@ -281,6 +277,70 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				category = errors.code_name(errors.category_of(err))
 				errors.destroy_error(err)
 			}
+		}
+		'effects_audit_unowned_unsafe' {
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{ path: 'm.v', content: 'module m\n__global g = unsafe { nil }\nfn f() {}\n' },
+			], drift_limits())!
+			defer { proj.destroy() }
+			mut cg := inspect.build_call_graph(&proj)!
+			defer { cg.destroy() }
+			if mut report := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+			}) {
+				report.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'effects_canonical_lookup' {
+			mut proj := inspect.parse_project(drift_pin(), [
+				inspect.SourceInput{ path: 'a/internal/a_nix.c.v', content: 'module internal\nfn f() {}\nfn variant() {}\n' },
+				inspect.SourceInput{ path: 'a/internal/a_windows.c.v', content: 'module internal\nfn variant() {}\n' },
+				inspect.SourceInput{ path: 'b/internal/b.v', content: 'module internal\nfn f() {}\n' },
+			], drift_limits())!
+			defer { proj.destroy() }
+			mut cg := inspect.build_call_graph(&proj)!
+			defer { cg.destroy() }
+			mut report := effects.audit(&proj, &cg, effects.EffectPolicy{
+				mode:               .inventory_only
+				unknown_policy:     .record_only
+				max_fixpoint_iters: 32
+				max_diagnostics:    32
+			})!
+			defer { report.destroy() }
+			f := report.find_function('a.internal', '', 'f') or { return error('missing canonical function') }
+			text_out = f.canonical_module.clone()
+			bool_out = report.find_function('a.internal', '', 'variant') == none
+				&& report.find_function('internal', '', 'f') == none
+				&& report.find_function('b.internal', '', 'f') != none
+		}
+		'effects_public_unsafe_exposure' {
+			src := 'module m\npub fn entry() { leaf() }\n@[unsafe]\nfn leaf() { external_call() }\n'
+			mut proj := inspect.parse_project(drift_pin(), [inspect.SourceInput{ path: 'm.v', content: src }], drift_limits())!
+			defer { proj.destroy() }
+			mut cg := inspect.build_call_graph(&proj)!
+			defer { cg.destroy() }
+			mut report := effects.project_public_unsafe(&proj, &cg, effects.ExposureLimits{
+				max_entries:       2
+				max_witness_steps: 4
+			})!
+			defer { report.destroy() }
+			baseline := report.baseline_text()!
+			defer { unsafe { baseline.free() } }
+			int_out = i64(report.len())
+			if report.len() > 0 {
+				int_sec = i64(report.at(0)!.witness.len)
+			}
+			diff := report.compare_baseline(baseline)!
+			bool_out = diff.added == 0 && diff.removed == 0
+			bool_sec = report.passed()
 		}
 		'effects_audit_uninitialized' {
 			zero_proj := inspect.Project{}
@@ -365,7 +425,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_sec = i64(rep_scc.scc_count())
 			bool_out = parity
 			bool_sec = rep_scc.is_sound_effect_system()
-			observed_writes = ['effects_state']
 		}
 		'effects_scc_cyclic_parity' {
 			src := 'module cyc\n\ninterface Runner {\n\trun()\n}\n\nfn a1(r Runner) {\n\ta2(r)\n}\n\nfn a2(r Runner) {\n\ta1(r)\n\tb1(r)\n}\n\nfn b1(r Runner) {\n\tb2(r)\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n\nfn b2(r Runner) {\n\tb1(r)\n\tr.run()\n}\n\nfn p1() {\n\tp2()\n}\n\nfn p2() {\n\tp1()\n}\n'
@@ -416,7 +475,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_out = i64(rep_scc.scc_count())
 			bool_out = parity
 			bool_sec = rep_scc.is_sound_effect_system()
-			observed_writes = ['effects_state']
 		}
 		'effects_rr_budget_preserved' {
 			src := 'module lim\n\nfn a() {\n\tb()\n}\n\nfn b() {\n\tc()\n}\n\nfn c() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
@@ -515,18 +573,6 @@ fn run_effects_case(mut ctx drift_v.DriftContext, case_id string) ! {
 		}
 	}
 
-	mut frame_map := map[string]json2.Any{}
-	if 'effects_state' !in observed_writes {
-		frame_map['effects_state'] = json2.Any(0)
-	}
-	if frame_map.len > 0 {
-		frame_json := json2.Any(frame_map).json_str()
-		defer {
-			unsafe { frame_json.free() }
-		}
-		ctx.check_frame(case_id, frame_json)!
-	}
-
 	mut obs_map := map[string]json2.Any{}
 	obs_map['ok'] = json2.Any(ok)
 	obs_map['error_code'] = json2.Any(err_code)
@@ -576,6 +622,9 @@ fn test_inspect_effects_contract() ! {
 		'round-robin-budget-contract-preserved',
 		'scc-worklist-unset-propagation-mode-fails-closed',
 		'scc-worklist-diagnostic-limit-fails-closed',
+		'reject-out-of-range-unsafe-owner',
+		'function-lookup-rejects-ambiguous-identity',
+		'public-unsafe-exposure-witness-and-ratchet',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-effects'

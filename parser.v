@@ -8,6 +8,7 @@ enum TokKind {
 	ident
 	number
 	str_lit
+	str_interp
 	kw_module
 	kw_import
 	kw_as
@@ -15,6 +16,7 @@ enum TokKind {
 	kw_mut
 	kw_fn
 	kw_struct
+	kw_union
 	kw_enum
 	kw_interface
 	kw_type
@@ -110,18 +112,6 @@ fn tok_eq(s string, t Tok, lit string) bool {
 	return true
 }
 
-fn str_has_interp(s string, t Tok) bool {
-	if t.end - t.start < 4 {
-		return false
-	}
-	for i := t.start; i + 1 < t.end; i++ {
-		if s[i] == `$` && s[i + 1] == `{` {
-			return true
-		}
-	}
-	return false
-}
-
 fn is_ident_start(b u8) bool {
 	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || b == `_`
 }
@@ -188,7 +178,7 @@ fn classify_kw(s string, start int, end int) TokKind {
 			}
 			if s[start] == `u` && s[start + 1] == `n` && s[start + 2] == `i` && s[start + 3] == `o`
 				&& s[start + 4] == `n` {
-				return .kw_struct
+				return .kw_union
 			}
 		}
 		6 {
@@ -227,6 +217,7 @@ fn classify_kw(s string, start int, end int) TokKind {
 
 struct ParseCounters {
 mut:
+	fact_gaps     int
 	total_tokens  int
 	total_imports int
 }
@@ -237,13 +228,24 @@ mut:
 	has_empty_or bool
 }
 
+struct InterpolationFrame {
+	quote u8
+mut:
+	brace_depth int
+}
+
 fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, int) {
 	n := content.len
 	init_cap := if n / 4 > 16 { n / 4 } else { 16 }
 	mut toks := []Tok{cap: init_cap}
-	unsafe { toks.flags.set(.noslices) }
+	mut interpolations := []InterpolationFrame{cap: 4}
+	unsafe {
+		toks.flags.set(.noslices)
+		interpolations.flags.set(.noslices)
+	}
 	mut ok := false
 	defer {
+		unsafe { interpolations.free() }
 		if !ok {
 			unsafe { toks.free() }
 		}
@@ -253,15 +255,16 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 	mut line := 1
 	mut col := 1
 	mut line_count := if n == 0 { 0 } else { 1 }
+	mut resume_quote := u8(0)
 
 	for i < n {
 		b := content[i]
-		if b == ` ` || b == `\t` || b == `\r` {
+		if resume_quote == 0 && (b == ` ` || b == `\t` || b == `\r`) {
 			i++
 			col++
 			continue
 		}
-		if b == `\n` {
+		if resume_quote == 0 && b == `\n` {
 			i++
 			line++
 			col = 1
@@ -270,7 +273,7 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 			}
 			continue
 		}
-		if b == `/` && i + 1 < n && content[i + 1] == `/` {
+		if resume_quote == 0 && b == `/` && i + 1 < n && content[i + 1] == `/` {
 			start_line := line
 			start_col := col
 			i += 2
@@ -294,7 +297,7 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 			}
 			continue
 		}
-		if b == `/` && i + 1 < n && content[i + 1] == `*` {
+		if resume_quote == 0 && b == `/` && i + 1 < n && content[i + 1] == `*` {
 			mut depth := 1
 			i += 2
 			col += 2
@@ -328,15 +331,32 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 			}
 			continue
 		}
-		if (b == `r` || b == `c`) && i + 1 < n && (content[i + 1] == `'` || content[i + 1] == `"`) {
-			is_raw := b == `r`
-			quote := content[i + 1]
+		prefixed := (b == `r` || b == `c`) && i + 1 < n
+			&& (content[i + 1] == `'` || content[i + 1] == `"`)
+		if resume_quote != 0 || prefixed || b == `'` || b == `"` || b == `\`` {
 			start := i
 			start_line := line
 			start_col := col
-			i += 2
-			col += 2
-			mut closed := false
+			mut quote := b
+			mut is_raw := false
+			mut allow_interp := false
+			if resume_quote != 0 {
+				quote = resume_quote
+				resume_quote = 0
+				allow_interp = true
+			} else {
+				if prefixed {
+					is_raw = b == `r`
+					quote = content[i + 1]
+					i++
+					col++
+				}
+				allow_interp = !prefixed && quote != `\``
+				i++
+				col++
+			}
+			mut terminated := false
+			mut kind := TokKind.str_lit
 			for i < n {
 				ch := content[i]
 				if !is_raw && ch == `\\` && i + 1 < n {
@@ -350,58 +370,14 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 					i += 2
 					continue
 				}
-				if ch == `\n` {
+				if allow_interp && ch == `$` && i + 1 < n && content[i + 1] == `{` {
+					// The ordinary token loop handles the expression and its braces.
+					interpolations << InterpolationFrame{ quote: quote }
+					kind = .str_interp
+					terminated = true
 					i++
-					line++
-					col = 1
-					if i < n {
-						line_count++
-					}
-					continue
-				}
-				i++
-				col++
-				if ch == quote {
-					closed = true
+					col++
 					break
-				}
-			}
-			if !closed {
-				return errors.new_literal(err_parse_failed, .invalid_input, 'unterminated string literal')
-			}
-			cnt.total_tokens++
-			if cnt.total_tokens > max_tokens {
-				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'token count exceeds max_tokens')
-			}
-			toks << Tok{
-				kind:  .str_lit
-				start: start
-				end:   i
-				line:  start_line
-				col:   start_col
-			}
-			continue
-		}
-		if b == `'` || b == `"` || b == `\`` {
-			quote := b
-			start := i
-			start_line := line
-			start_col := col
-			i++
-			col++
-			mut closed := false
-			for i < n {
-				ch := content[i]
-				if ch == `\\` && i + 1 < n {
-					if content[i + 1] == `\n` {
-						line++
-						col = 1
-						line_count++
-					} else {
-						col += 2
-					}
-					i += 2
-					continue
 				}
 				if ch == `\n` {
 					i++
@@ -415,11 +391,11 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 				i++
 				col++
 				if ch == quote {
-					closed = true
+					terminated = true
 					break
 				}
 			}
-			if !closed {
+			if !terminated {
 				return errors.new_literal(err_parse_failed, .invalid_input, 'unterminated string literal')
 			}
 			cnt.total_tokens++
@@ -427,7 +403,7 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'token count exceeds max_tokens')
 			}
 			toks << Tok{
-				kind:  .str_lit
+				kind:  kind
 				start: start
 				end:   i
 				line:  start_line
@@ -525,8 +501,22 @@ fn lex_source(content string, max_tokens int, mut cnt ParseCounters) !([]Tok, in
 			line:  start_line
 			col:   start_col
 		}
+		if interpolations.len > 0 {
+			frame := interpolations.len - 1
+			if kind == .lbrace {
+				interpolations[frame].brace_depth++
+			} else if kind == .rbrace {
+				interpolations[frame].brace_depth--
+				if interpolations[frame].brace_depth == 0 {
+					resume_quote = interpolations.pop().quote
+				}
+			}
+		}
 	}
 
+	if resume_quote != 0 || interpolations.len > 0 {
+		return errors.new_literal(err_parse_failed, .invalid_input, 'unterminated string interpolation')
+	}
 	ok = true
 	return toks, line_count
 }
@@ -587,26 +577,42 @@ fn build_doc_text(content string, toks []Tok, doc_indices []int) string {
 	return buf.bytestr()
 }
 
-fn skip_balanced(toks []Tok, start int, open_k TokKind, close_k TokKind) int {
-	if start >= toks.len || toks[start].kind != open_k {
-		return start
-	}
-	mut depth := 1
-	mut i := start + 1
-	for i < toks.len && depth > 0 {
-		if toks[i].kind == open_k {
-			depth++
-		} else if toks[i].kind == close_k {
-			depth--
+// Each opener first links to the previous opener, then stores its exclusive end.
+fn balanced_ends(toks []Tok) ![]int {
+	mut ends := []int{len: toks.len}
+	mut top := -1
+	for i, t in toks {
+		match t.kind {
+			.lparen, .lbracket, .lbrace {
+				ends[i] = top
+				top = i
+			}
+			.rparen, .rbracket, .rbrace {
+				want := match t.kind {
+					.rparen { TokKind.lparen }
+					.rbracket { TokKind.lbracket }
+					else { TokKind.lbrace }
+				}
+				if top < 0 || toks[top].kind != want {
+					unsafe { ends.free() }
+					return errors.new_literal(err_parse_failed, .invalid_input, 'mismatched source delimiter')
+				}
+				previous := ends[top]
+				ends[top] = i + 1
+				top = previous
+			}
+			else {}
 		}
-		i++
 	}
-	return i
+	if top != -1 {
+		unsafe { ends.free() }
+		return errors.new_literal(err_parse_failed, .invalid_input, 'unclosed source delimiter')
+	}
+	return ends
 }
 
-fn parse_params(content string, toks []Tok, lparen_idx int, decl_id int, file_idx int, max_facts int, mut body_facts []BodyFact) !([]ParamSpec, int) {
-	rparen_idx := skip_balanced(toks, lparen_idx, .lparen, .rparen)
-	end_inner := if rparen_idx > lparen_idx { rparen_idx - 1 } else { lparen_idx }
+fn parse_params(content string, toks []Tok, lparen_idx int, rparen_idx int, decl_id int, file_idx int, max_facts int, mut body_facts []BodyFact) !([]ParamSpec, int) {
+	end_inner := rparen_idx - 1
 	mut params := []ParamSpec{cap: 4}
 	unsafe { params.flags.set(.noslices) }
 	mut ok := false
@@ -697,8 +703,8 @@ fn parse_params(content string, toks []Tok, lparen_idx int, decl_id int, file_id
 
 fn is_non_call_keyword(k TokKind) bool {
 	return k in [.kw_fn, .kw_for, .kw_return, .kw_unsafe, .kw_defer, .kw_or, .kw_spawn, .kw_go,
-		.kw_lock, .kw_rlock, .kw_struct, .kw_enum, .kw_interface, .kw_type, .kw_const, .kw_mut,
-		.kw_pub, .kw_as, .kw_import, .kw_module]
+		.kw_lock, .kw_rlock, .kw_struct, .kw_union, .kw_enum, .kw_interface, .kw_type, .kw_const,
+		.kw_mut, .kw_pub, .kw_as, .kw_import, .kw_module]
 }
 
 fn is_control_ident(content string, t Tok) bool {
@@ -707,22 +713,213 @@ fn is_control_ident(content string, t Tok) bool {
 		|| tok_eq(content, t, 'assert') || tok_eq(content, t, 'dump')
 }
 
-fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_idx int, ret_type string, limits SourceLimits, mut unsafe_sites []UnsafeSite, mut call_edges []CallEdge, mut body_facts []BodyFact, mut outcome BodyOutcome) !int {
+fn unsafe_brace(toks []Tok, i int) int {
+	mut j := i + 1
+	for j < toks.len && toks[j].kind == .line_comment {
+		j++
+	}
+	return if j < toks.len && toks[j].kind == .lbrace { j } else { -1 }
+}
+
+fn is_call_name(kind TokKind) bool {
+	return kind in [.ident, .kw_lock, .kw_rlock]
+}
+
+fn call_open(toks []Tok, ends []int, name int) int {
+	mut i := name + 1
+	if i < toks.len && toks[i].kind == .lbracket {
+		i = ends[i]
+	}
+	return if i < toks.len && toks[i].kind == .lparen { i } else { -1 }
+}
+
+struct UnsafeBlockShape {
+	idiom  UnsafeIdiom
+	benign bool
+}
+
+fn pointer_intrinsic(content string, t Tok) bool {
+	return tok_eq(content, t, 'voidptr') || tok_eq(content, t, 'byteptr')
+		|| tok_eq(content, t, 'charptr') || tok_eq(content, t, 'tos')
+		|| tok_eq(content, t, 'tos2') || tok_eq(content, t, 'tos3')
+		|| tok_eq(content, t, 'tos4') || tok_eq(content, t, 'tos5')
+		|| tok_eq(content, t, 'tos_clone') || tok_eq(content, t, 'tos_lit')
+}
+
+fn release_intrinsic(content string, t Tok) bool {
+	return tok_eq(content, t, 'free') || tok_eq(content, t, 'v_realloc')
+		|| tok_eq(content, t, 'realloc_data')
+}
+
+fn explicit_pointer_cast(toks []Tok, i int) int {
+	mut j := i + 1
+	if j >= toks.len || toks[i].end != toks[j].start {
+		return -1
+	}
+	for j < toks.len {
+		if toks[j].kind == .amp {
+			j++
+		} else if j + 1 < toks.len && toks[j].kind == .lbracket && toks[j + 1].kind == .rbracket {
+			j += 2
+		} else {
+			break
+		}
+	}
+	if j >= toks.len || toks[j].kind != .ident {
+		return -1
+	}
+	j++
+	if j + 1 < toks.len && toks[j].kind == .dot && toks[j + 1].kind == .ident {
+		j += 2
+	}
+	return if j < toks.len && toks[j].kind == .lparen { j } else { -1 }
+}
+
+fn bookkeeping_end(content string, toks []Tok, at int, end int) int {
+	if toks[at].kind != .ident {
+		return -1
+	}
+	mut i := at + 1
+	for i < end {
+		if i + 2 < end && toks[i].kind == .lbracket
+			&& toks[i + 1].kind in [.ident, .number] && toks[i + 2].kind == .rbracket {
+			i += 3
+			continue
+		}
+		if i + 1 >= end || toks[i].kind != .dot || toks[i + 1].kind != .ident {
+			return -1
+		}
+		method := toks[i + 1]
+		if i + 3 < end && tok_eq(content, method, 'free') && toks[i + 2].kind == .lparen
+			&& toks[i + 3].kind == .rparen {
+			return i + 4
+		}
+		if i + 7 < end && tok_eq(content, method, 'flags') && toks[i + 2].kind == .dot
+			&& (tok_eq(content, toks[i + 3], 'set') || tok_eq(content, toks[i + 3], 'clear'))
+			&& toks[i + 4].kind == .lparen && toks[i + 5].kind == .dot
+			&& tok_eq(content, toks[i + 6], 'noslices') && toks[i + 7].kind == .rparen {
+			return i + 8
+		}
+		i += 2
+	}
+	return -1
+}
+
+fn unsafe_block_shape(content string, toks []Tok, ends []int, brace int) UnsafeBlockShape {
+	end := ends[brace] - 1
+	mut i := brace + 1
+	for i < end && toks[i].kind == .line_comment {
+		i++
+	}
+	if i < end && tok_eq(content, toks[i], 'nil') {
+		mut after := i + 1
+		for after < end && toks[after].kind in [.line_comment, .semi] {
+			after++
+		}
+		if after == end {
+			return UnsafeBlockShape{ idiom: .nil_literal, benign: true }
+		}
+	}
+	mut saw_release := false
+	mut saw_flags := false
+	mut saw_pointer := false
+	mut pure := i < end
+	for j := i; j < end; {
+		t := toks[j]
+		if t.kind in [.line_comment, .semi] {
+			j++
+			continue
+		}
+		if t.kind == .kw_unsafe {
+			nested := unsafe_brace(toks, j)
+			if nested > j {
+				pure = false
+				j = ends[nested]
+				continue
+			}
+		}
+		if j + 3 < end && tok_eq(content, t, 'C') && toks[j + 1].kind == .dot
+			&& toks[j + 2].kind == .ident && toks[j + 3].kind == .lparen {
+			return UnsafeBlockShape{ idiom: .c_call }
+		}
+		if pure {
+			next := bookkeeping_end(content, toks, j, end)
+			if next > j && (next == end || toks[next].kind in [.semi, .line_comment]
+				|| toks[next].line > toks[next - 1].line) {
+				if toks[next - 2].kind == .lparen {
+					saw_release = true
+				} else {
+					saw_flags = true
+				}
+				j = next
+				continue
+			}
+			pure = false
+		}
+		if j + 1 < end && toks[j + 1].kind == .lparen {
+			saw_release = saw_release || release_intrinsic(content, t)
+			saw_flags = saw_flags || (j >= brace + 5 && toks[j - 1].kind == .dot
+				&& tok_eq(content, toks[j - 2], 'flags')
+				&& (tok_eq(content, t, 'set') || tok_eq(content, t, 'clear')))
+			saw_pointer = saw_pointer || pointer_intrinsic(content, t)
+				|| tok_eq(content, t, 'vbytes') || tok_eq(content, t, 'vmemcpy')
+				|| tok_eq(content, t, 'vmemmove') || tok_eq(content, t, 'vmemset')
+		}
+		if t.kind == .amp && j + 1 < end
+			&& (explicit_pointer_cast(toks, j) >= 0 || j == i) {
+			saw_pointer = true
+		}
+		if j == i && t.kind == .other && tok_eq(content, t, '*') {
+			saw_pointer = true
+		}
+		j++
+	}
+	idiom := if saw_pointer {
+		UnsafeIdiom.pointer_cast
+	} else if saw_release {
+		UnsafeIdiom.teardown_release
+	} else if saw_flags {
+		UnsafeIdiom.slice_flag
+	} else {
+		UnsafeIdiom.other
+	}
+	return UnsafeBlockShape{ idiom: idiom, benign: pure && (saw_release || saw_flags) }
+}
+
+struct UnsafeScope {
+	end    int
+	benign bool
+}
+
+fn append_unsafe_block(mut sites []UnsafeSite, file_idx int, decl_id int, start Tok, end Tok, shape UnsafeBlockShape) {
+	sites << UnsafeSite{
+		id:                sites.len
+		file_index:        file_idx
+		enclosing_decl_id: decl_id
+		kind:              .unsafe_block
+		idiom:             shape.idiom
+		is_benign:         shape.benign
+		symbol:            clone_str('unsafe')
+		span:              make_span(file_idx, start, end)
+	}
+}
+
+fn parse_fn_body(content string, toks []Tok, ends []int, lbrace_idx int, decl_id int, file_idx int, ret_type string, limits SourceLimits, mut unsafe_sites []UnsafeSite, mut call_edges []CallEdge, mut body_facts []BodyFact, mut outcome BodyOutcome) !int {
 	mut loop_braces := []int{cap: 8}
 	mut or_braces := []int{cap: 8}
-	mut unsafe_braces := []int{cap: 4}
+	mut unsafe_scopes := []UnsafeScope{cap: 4}
 	mut defer_braces := []int{cap: 4}
 	unsafe {
 		loop_braces.flags.set(.noslices)
 		or_braces.flags.set(.noslices)
-		unsafe_braces.flags.set(.noslices)
+		unsafe_scopes.flags.set(.noslices)
 		defer_braces.flags.set(.noslices)
 	}
 	defer {
 		unsafe {
 			loop_braces.free()
 			or_braces.free()
-			unsafe_braces.free()
+			unsafe_scopes.free()
 			defer_braces.free()
 		}
 	}
@@ -731,12 +928,16 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 	mut i := lbrace_idx + 1
 	mut pending_for := false
 	mut pending_or := false
-	mut pending_unsafe := false
 	mut pending_defer := false
 
 	for i < toks.len && brace_depth > 0 {
 		t := toks[i]
-		match t.kind {
+		kind := if t.kind in [.kw_lock, .kw_rlock] && i > 0 && toks[i - 1].kind == .dot {
+			TokKind.ident
+		} else {
+			t.kind
+		}
+		match kind {
 			.lbrace {
 				brace_depth++
 				if pending_for {
@@ -749,10 +950,6 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 					if i + 1 < toks.len && toks[i + 1].kind == .rbrace {
 						outcome.has_empty_or = true
 					}
-				}
-				if pending_unsafe {
-					unsafe_braces << brace_depth
-					pending_unsafe = false
 				}
 				if pending_defer {
 					defer_braces << brace_depth
@@ -768,8 +965,8 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 				if or_braces.len > 0 && or_braces[or_braces.len - 1] == brace_depth {
 					or_braces.delete(or_braces.len - 1)
 				}
-				if unsafe_braces.len > 0 && unsafe_braces[unsafe_braces.len - 1] == brace_depth {
-					unsafe_braces.delete(unsafe_braces.len - 1)
+				if unsafe_scopes.len > 0 && unsafe_scopes[unsafe_scopes.len - 1].end == i + 1 {
+					unsafe_scopes.pop()
 				}
 				if defer_braces.len > 0 && defer_braces[defer_braces.len - 1] == brace_depth {
 					defer_braces.delete(defer_braces.len - 1)
@@ -789,16 +986,28 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 				continue
 			}
 			.kw_unsafe {
-				if i + 1 < toks.len && toks[i + 1].kind == .lbrace {
-					pending_unsafe = true
+				brace := unsafe_brace(toks, i)
+				if brace >= 0 {
+					shape := unsafe_block_shape(content, toks, ends, brace)
+					unsafe_scopes << UnsafeScope{ end: ends[brace], benign: shape.benign }
 					outcome.has_unsafe = true
-					unsafe_sites << UnsafeSite{
-						id:                unsafe_sites.len
-						file_index:        file_idx
-						enclosing_decl_id: decl_id
-						kind:              .unsafe_block
-						symbol:            clone_str('unsafe')
-						span:              make_span(file_idx, t, toks[i + 1])
+					append_unsafe_block(mut unsafe_sites, file_idx, decl_id, t, toks[ends[brace] - 1], shape)
+				}
+				i++
+				continue
+			}
+			.amp {
+				if unsafe_scopes.len > 0 {
+					cast_end := explicit_pointer_cast(toks, i)
+					if cast_end >= 0 {
+						unsafe_sites << UnsafeSite{
+							id:                unsafe_sites.len
+							file_index:        file_idx
+							enclosing_decl_id: decl_id
+							kind:              .pointer_cast
+							symbol:            format_tok_range_owned(content, toks, i, cast_end)
+							span:              make_span(file_idx, t, toks[cast_end])
+						}
 					}
 				}
 				i++
@@ -843,8 +1052,8 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 				i++
 				continue
 			}
-			.str_lit {
-				if str_has_interp(content, t) {
+			.str_lit, .str_interp {
+				if t.kind == .str_interp {
 					if body_facts.len + 1 > limits.max_body_facts {
 						return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'body fact count exceeds max_body_facts')
 					}
@@ -920,6 +1129,7 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 				continue
 			}
 			.ident {
+				bookkeeping := unsafe_scopes.len > 0 && unsafe_scopes[unsafe_scopes.len - 1].benign
 				// Check var copy: lhs := rhs (where rhs is simple ident)
 				if toks.len - i > 2 && toks[i + 1].kind == .coloneq && toks[i + 2].kind == .ident {
 					rhs := toks[i + 2]
@@ -941,7 +1151,7 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 					}
 				}
 				// Check C.<name>(...) or recv.method(...) or name(...)
-				if toks.len - i > 3 && toks[i + 1].kind == .dot && toks[i + 2].kind == .ident
+				if toks.len - i > 3 && toks[i + 1].kind == .dot && is_call_name(toks[i + 2].kind)
 					&& toks[i + 3].kind == .lparen {
 					recv := t
 					mth := toks[i + 2]
@@ -997,6 +1207,7 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 								file_index:        file_idx
 								enclosing_decl_id: decl_id
 								kind:              .raw_free
+								is_benign:         bookkeeping
 								symbol:            join_toks_owned(content, recv, '.',
 									mth)
 								span:              make_span(file_idx, recv, toks[i + 3])
@@ -1014,6 +1225,16 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 							in_loop:         loop_braces.len > 0
 							in_error_branch: or_braces.len > 0
 							span:            make_span(file_idx, recv, toks[i + 3])
+						}
+					}
+					if unsafe_scopes.len > 0 && tok_eq(content, mth, 'realloc_data') {
+						unsafe_sites << UnsafeSite{
+							id:                unsafe_sites.len
+							file_index:        file_idx
+							enclosing_decl_id: decl_id
+							kind:              .raw_free
+							symbol:            join_toks_owned(content, recv, '.', mth)
+							span:              make_span(file_idx, recv, toks[i + 3])
 						}
 					}
 					if tok_eq(content, recv, 'os') || tok_eq(content, recv, 'io')
@@ -1053,22 +1274,57 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 						caller_decl_id: decl_id
 						callee_name:    full_call
 						callee_decl_id: -1
-						kind:           .method_static
+						kind:           if i > 0 && toks[i - 1].kind == .dot {
+							.indirect_fn_ptr
+						} else {
+							.method_static
+						}
 						span:           make_span(file_idx, recv, toks[i + 3])
 					}
 					i += 3
 					continue
 				}
-				if i + 1 < toks.len && toks[i + 1].kind == .lparen && !is_control_ident(content, t)
-					&& (i == 0 || toks[i - 1].kind != .dot) {
-					if unsafe_braces.len > 0 && tok_eq(content, t, 'voidptr') {
+				open := call_open(toks, ends, i)
+				if open > 0 && (open != i + 1 || (i > 0 && toks[i - 1].kind == .dot)) {
+					if call_edges.len >= limits.max_calls {
+						return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'call count exceeds max_calls')
+					}
+					call_edges << CallEdge{
+						caller_decl_id: decl_id
+						callee_name:    substr_owned(content, t.start, t.end)
+						callee_decl_id: -1
+						kind:           .indirect_fn_ptr
+						span:           make_span(file_idx, t, toks[open])
+					}
+					if i > 0 && toks[i - 1].kind == .dot && release_intrinsic(content, t) {
 						outcome.has_unsafe = true
 						unsafe_sites << UnsafeSite{
 							id:                unsafe_sites.len
 							file_index:        file_idx
 							enclosing_decl_id: decl_id
-							kind:              .pointer_cast
-							symbol:            clone_str('voidptr')
+							kind:              .raw_free
+							is_benign:         bookkeeping && tok_eq(content, t, 'free')
+							symbol:            substr_owned(content, t.start, t.end)
+							span:              make_span(file_idx, t, toks[open])
+						}
+					}
+					i++
+					continue
+				}
+				if i + 1 < toks.len && toks[i + 1].kind == .lparen && !is_control_ident(content, t)
+					&& (i == 0 || toks[i - 1].kind != .dot) {
+					if unsafe_scopes.len > 0 && (pointer_intrinsic(content, t) || release_intrinsic(content, t)) {
+						outcome.has_unsafe = true
+						unsafe_sites << UnsafeSite{
+							id:                unsafe_sites.len
+							file_index:        file_idx
+							enclosing_decl_id: decl_id
+							kind:              if release_intrinsic(content, t) {
+								.raw_free
+							} else {
+								.pointer_cast
+							}
+							symbol:            substr_owned(content, t.start, t.end)
 							span:              make_span(file_idx, t, toks[i + 1])
 						}
 					}
@@ -1105,7 +1361,6 @@ fn parse_fn_body(content string, toks []Tok, lbrace_idx int, decl_id int, file_i
 			else {
 				if !is_non_call_keyword(t.kind) && t.kind != .line_comment {
 					pending_or = false
-					pending_unsafe = false
 					pending_defer = false
 				}
 				i++
@@ -1285,7 +1540,122 @@ struct RecvVar {
 	name    string
 }
 
-fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits, mut cnt ParseCounters, mut decls []Decl, mut unsafe_sites []UnsafeSite, mut call_edges []CallEdge, mut body_facts []BodyFact, mut recv_vars []RecvVar) !(string, []ImportDecl) {
+fn read_attribute_flags(content string, toks []Tok, ends []int, start int) u8 {
+	mut flags := u8(0)
+	mut at_name := true
+	for i := start + 1; i < ends[start] - 1; {
+		t := toks[i]
+		if t.kind == .line_comment {
+			i++
+			continue
+		}
+		if at_name {
+			flags |= if t.kind == .kw_unsafe {
+				u8(1)
+			} else if tok_eq(content, t, 'direct_array_access') {
+				u8(2)
+			} else if tok_eq(content, t, 'manualfree') {
+				u8(4)
+			} else if tok_eq(content, t, 'packed') {
+				u8(8)
+			} else if tok_eq(content, t, 'typedef') {
+				u8(16)
+			} else {
+				u8(0)
+			}
+		}
+		at_name = t.kind in [.semi, .comma]
+		i = if ends[i] > 0 { ends[i] } else { i + 1 }
+	}
+	return flags
+}
+
+fn decl_attributes(flags u8) DeclAttributes {
+	return DeclAttributes{
+		is_unsafe:           flags & 1 != 0
+		direct_array_access: flags & 2 != 0
+		is_manualfree:       flags & 4 != 0
+		is_packed:           flags & 8 != 0
+		is_typedef:          flags & 16 != 0
+	}
+}
+
+fn const_decl_end(toks []Tok, ends []int, name int, limit int) int {
+	mut i := name + 1
+	if i < limit && toks[i].kind == .eq {
+		i++
+		for i < limit && toks[i].kind == .line_comment {
+			i++
+		}
+	}
+	for i < limit && toks[i].kind !in [.line_comment, .semi, .rbrace] {
+		i = if ends[i] > 0 { ends[i] } else { i + 1 }
+		if i >= limit || toks[i].line != toks[i - 1].line {
+			break
+		}
+	}
+	return i
+}
+
+fn collect_other_unsafe_sites(file_idx int, content string, toks []Tok, ends []int, decls []Decl, decl_start int, site_start int, mut sites []UnsafeSite) int {
+	mut gaps := 0
+	mut d := decl_start
+	mut s := site_start
+	existing_end := sites.len
+	for i, token in toks {
+		mut brace := -1
+		mut kind := UnsafeKind.unset
+		mut last := token
+		if token.kind == .kw_unsafe {
+			brace = unsafe_brace(toks, i)
+			if brace >= 0 {
+				kind = .unsafe_block
+				last = toks[ends[brace] - 1]
+			}
+		} else if token.kind == .ident && tok_eq(content, token, 'C') && toks.len - i > 3
+			&& (i == 0 || toks[i - 1].kind !in [.kw_fn, .dot])
+			&& toks[i + 1].kind == .dot && is_call_name(toks[i + 2].kind)
+			&& toks[i + 3].kind == .lparen {
+			kind = .c_call
+			last = toks[i + 3]
+		}
+		if kind == .unset {
+			continue
+		}
+		for s < existing_end && sites[s].span.start_byte < token.start {
+			s++
+		}
+		if s < existing_end && sites[s].span.start_byte == token.start && sites[s].kind == kind {
+			continue
+		}
+		for d < decls.len && decls[d].span.end_byte <= token.start {
+			d++
+		}
+		mut owner := -1
+		if d < decls.len && decls[d].span.start_byte <= token.start
+			&& last.end <= decls[d].span.end_byte {
+			owner = decls[d].id
+		}
+		if kind == .unsafe_block {
+			if owner < 0 {
+				gaps++
+			}
+			append_unsafe_block(mut sites, file_idx, owner, token, last, unsafe_block_shape(content, toks, ends, brace))
+		} else {
+			sites << UnsafeSite{
+				id:                sites.len
+				file_index:        file_idx
+				enclosing_decl_id: owner
+				kind:              .c_call
+				symbol:            join_toks_owned(content, token, '.', toks[i + 2])
+				span:              make_span(file_idx, token, last)
+			}
+		}
+	}
+	return gaps
+}
+
+fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits SourceLimits, mut cnt ParseCounters, mut decls []Decl, mut unsafe_sites []UnsafeSite, mut call_edges []CallEdge, mut body_facts []BodyFact, mut recv_vars []RecvVar) !(string, []ImportDecl) {
 	mut file_mod := clone_str('main')
 	mut imports := []ImportDecl{cap: 8}
 	unsafe { imports.flags.set(.noslices) }
@@ -1308,6 +1678,9 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 
 	mut i := 0
 	mut last_doc_line := -1
+	mut attr_flags := u8(0)
+	decl_start := decls.len
+	site_start := unsafe_sites.len
 	for i < toks.len {
 		t := toks[i]
 		if t.kind == .line_comment {
@@ -1321,9 +1694,12 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 		}
 		if t.kind == .other && tok_eq(content, t, '@') && i + 1 < toks.len
 			&& toks[i + 1].kind == .lbracket {
-			i = skip_balanced(toks, i + 1, .lbracket, .rbracket)
+			attr_flags |= read_attribute_flags(content, toks, ends, i + 1)
+			i = ends[i + 1]
 			continue
 		}
+		attributes := decl_attributes(attr_flags)
+		attr_flags = 0
 		if t.kind == .kw_module && i + 1 < toks.len && toks[i + 1].kind == .ident {
 			doc_indices.clear()
 			last_doc_line = -1
@@ -1354,7 +1730,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 				j += 2
 			}
 			if j < toks.len && toks[j].kind == .lbrace {
-				j = skip_balanced(toks, j, .lbrace, .rbrace)
+				j = ends[j]
 			}
 			imports << ImportDecl{
 				module_path: mod_path
@@ -1396,7 +1772,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 
 				if j < toks.len && toks[j].kind == .lparen {
 					d_kind = .method_decl
-					rp := skip_balanced(toks, j, .lparen, .rparen)
+					rp := ends[j]
 					mut rk := j + 1
 					if rk < rp - 1 && toks[rk].kind == .kw_mut {
 						recv_mut = true
@@ -1424,7 +1800,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 					is_c = true
 					fn_name = join_toks_owned(content, toks[j], '.', toks[j + 2])
 					j += 3
-				} else if j < toks.len && toks[j].kind == .ident {
+				} else if j < toks.len && toks[j].kind in [.ident, .kw_lock, .kw_rlock] {
 					fn_name = substr_owned(content, toks[j].start, toks[j].end)
 					j++
 				} else {
@@ -1437,12 +1813,12 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 
 				if j < toks.len && toks[j].kind == .lbracket {
 					is_gen = true
-					j = skip_balanced(toks, j, .lbracket, .rbracket)
+					j = ends[j]
 				}
 
 				mut params := []ParamSpec{}
 				if j < toks.len && toks[j].kind == .lparen {
-					params, j = parse_params(content, toks, j, decl_id, file_idx, limits.max_body_facts, mut
+					params, j = parse_params(content, toks, j, ends[j], decl_id, file_idx, limits.max_body_facts, mut
 						body_facts) or {
 						unsafe {
 							recv_type.free()
@@ -1483,7 +1859,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 						continue
 					}
 					if ret_paren_depth == 0
-						&& (toks[j].kind == .kw_pub || toks[j].kind == .kw_struct
+						&& (toks[j].kind == .kw_pub || toks[j].kind == .kw_struct || toks[j].kind == .kw_union
 							|| toks[j].kind == .kw_enum || toks[j].kind == .kw_interface
 							|| toks[j].kind == .kw_type || toks[j].kind == .kw_const) {
 						break
@@ -1507,7 +1883,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 				mut outcome := BodyOutcome{}
 				mut end_tok := if j > 0 { toks[j - 1] } else { dt }
 				if j < toks.len && toks[j].kind == .lbrace {
-					after_body := parse_fn_body(content, toks, j, decl_id, file_idx, ret_type,
+					after_body := parse_fn_body(content, toks, ends, j, decl_id, file_idx, ret_type,
 						limits, mut unsafe_sites, mut call_edges, mut body_facts, mut outcome) or {
 						unsafe {
 							recv_type.free()
@@ -1549,6 +1925,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 					returns_option:     ret_option
 					is_generic:         is_gen
 					is_c_extern:        is_c
+					attributes:         attributes
 					params:             params
 					has_doc:            has_doc
 					doc_text:           doc_text
@@ -1559,7 +1936,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 				i = j
 				continue
 			}
-			.kw_struct {
+			.kw_struct, .kw_union {
 				if decls.len + 1 > limits.max_decls {
 					return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'decl count exceeds max_decls')
 				}
@@ -1567,12 +1944,18 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 				if j >= toks.len || toks[j].kind != .ident {
 					return errors.new_literal(err_parse_failed, .invalid_input, 'malformed struct declaration')
 				}
-				sname := substr_owned(content, toks[j].start, toks[j].end)
-				j++
+				name_start := j
+				j += if toks.len - j > 2 && toks[j + 1].kind == .dot
+					&& toks[j + 2].kind == .ident {
+					3
+				} else {
+					1
+				}
+				sname := format_tok_range_owned(content, toks, name_start, j)
 				mut is_gen := false
 				if j < toks.len && toks[j].kind == .lbracket {
 					is_gen = true
-					j = skip_balanced(toks, j, .lbracket, .rbracket)
+					j = ends[j]
 				}
 				mut fields := []FieldDecl{}
 				mut end_tok := toks[j - 1]
@@ -1595,6 +1978,8 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 					visibility:  vis
 					name:        sname
 					is_generic:  is_gen
+					is_union:    dt.kind == .kw_union
+					attributes:  attributes
 					fields:      fields
 					has_doc:     has_doc
 					doc_text:    doc_text
@@ -1631,6 +2016,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 					visibility:    vis
 					name:          ename
 					enum_variants: variants
+					attributes:    attributes
 					has_doc:       has_doc
 					doc_text:      doc_text
 					span:          make_span(file_idx, decl_start_tok, end_tok)
@@ -1651,11 +2037,11 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 				mut is_gen := false
 				if j < toks.len && toks[j].kind == .lbracket {
 					is_gen = true
-					j = skip_balanced(toks, j, .lbracket, .rbracket)
+					j = ends[j]
 				}
 				mut end_tok := toks[j - 1]
 				if j < toks.len && toks[j].kind == .lbrace {
-					j = skip_balanced(toks, j, .lbrace, .rbrace)
+					j = ends[j]
 					end_tok = toks[j - 1]
 				}
 				doc_text := build_doc_text(content, toks, doc_indices)
@@ -1670,6 +2056,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 					visibility:  vis
 					name:        iname
 					is_generic:  is_gen
+					attributes:  attributes
 					has_doc:     has_doc
 					doc_text:    doc_text
 					span:        make_span(file_idx, decl_start_tok, end_tok)
@@ -1703,6 +2090,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 					kind:        .type_alias
 					visibility:  vis
 					name:        tname
+					attributes:  attributes
 					has_doc:     has_doc
 					doc_text:    doc_text
 					span:        make_span(file_idx, decl_start_tok, end_tok)
@@ -1713,7 +2101,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 			.kw_const {
 				mut j := i + 1
 				if j < toks.len && toks[j].kind == .lparen {
-					rp := skip_balanced(toks, j, .lparen, .rparen)
+					rp := ends[j]
 					mut k := j + 1
 					for k < rp - 1 {
 						if toks[k].kind == .ident {
@@ -1721,7 +2109,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 								return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'decl count exceeds max_decls')
 							}
 							cname := substr_owned(content, toks[k].start, toks[k].end)
-							cline := toks[k].line
+							end := const_decl_end(toks, ends, k, rp - 1)
 							decls << Decl{
 								id:          decls.len
 								file_index:  file_idx
@@ -1729,11 +2117,10 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 								kind:        .const_decl
 								visibility:  vis
 								name:        cname
-								span:        make_span(file_idx, toks[k], toks[k])
+								attributes:  attributes
+								span:        make_span(file_idx, toks[k], toks[end - 1])
 							}
-							for k < rp - 1 && toks[k].line == cline {
-								k++
-							}
+							k = end
 						} else {
 							k++
 						}
@@ -1747,10 +2134,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 						return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'decl count exceeds max_decls')
 					}
 					cname := substr_owned(content, toks[j].start, toks[j].end)
-					cline := toks[j].line
-					for j < toks.len && toks[j].line == cline {
-						j++
-					}
+					j = const_decl_end(toks, ends, j, toks.len)
 					doc_text := build_doc_text(content, toks, doc_indices)
 					has_doc := doc_indices.len > 0
 					doc_indices.clear()
@@ -1762,6 +2146,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 						kind:        .const_decl
 						visibility:  vis
 						name:        cname
+						attributes:  attributes
 						has_doc:     has_doc
 						doc_text:    doc_text
 						span:        make_span(file_idx, decl_start_tok, toks[j - 1])
@@ -1781,6 +2166,8 @@ fn parse_file_into(file_idx int, content string, toks []Tok, limits SourceLimits
 			}
 		}
 	}
+	cnt.fact_gaps += collect_other_unsafe_sites(file_idx, content, toks, ends, decls, decl_start,
+		site_start, mut unsafe_sites)
 	ok = true
 	return file_mod, imports
 }
@@ -2387,7 +2774,64 @@ fn resolve_struct_method_decl(files []SourceFile, file_canon []string, file_dir 
 	return -1
 }
 
-fn resolve_call_edges(files []SourceFile, decls []Decl, recv_vars []RecvVar, mut edges []CallEdge) {
+fn canonical_modules(files []SourceFile, raw_names []string, dirs []string) ([]string, bool) {
+	mut best := []string{len: files.len}
+	defer { unsafe { (&array(&best)).free() } }
+	mut import_count := 0
+	for f in files {
+		import_count += f.imports.len
+	}
+	mut imports := []string{cap: import_count}
+	defer { unsafe { (&array(&imports)).free() } }
+	for f in files {
+		for imp in f.imports {
+			if str_has_dot_parser(imp.module_path) {
+				imports << imp.module_path
+			}
+		}
+	}
+	imports.sort()
+	for i, path in imports {
+		if (i > 0 && path == imports[i - 1]) || path in raw_names {
+			continue
+		}
+		mut candidate := -1
+		for j, raw in raw_names {
+			short := files[j].module_name
+			if (path == short || is_dot_suffix_parser(path, short)) && is_dot_suffix_parser(raw, path) {
+				if candidate >= 0 && dirs[candidate] != dirs[j] {
+					candidate = -1
+					break
+				}
+				candidate = j
+			}
+		}
+		if candidate >= 0 {
+			for j, raw in raw_names {
+				if dirs[candidate] == dirs[j] && is_dot_suffix_parser(raw, path)
+					&& (best[j] == '' || path.len < best[j].len) {
+					best[j] = path
+				}
+			}
+		}
+	}
+	mut names := []string{cap: files.len}
+	for i, raw in raw_names {
+		names << clone_str(if best[i] != '' { best[i] } else { raw })
+	}
+	for i, name in names {
+		if str_has_dot_parser(name) {
+			for j in i + 1 .. names.len {
+				if name == names[j] && dirs[i] != dirs[j] {
+					return names, true
+				}
+			}
+		}
+	}
+	return names, false
+}
+
+fn resolve_call_edges(files []SourceFile, decls []Decl, recv_vars []RecvVar, mut edges []CallEdge) ([]string, bool) {
 	mut file_canon := []string{cap: files.len}
 	mut file_dir := []string{cap: files.len}
 	for f in files {
@@ -2517,6 +2961,7 @@ fn resolve_call_edges(files []SourceFile, decls []Decl, recv_vars []RecvVar, mut
 			}
 		}
 	}
+	return canonical_modules(files, file_canon, file_dir)
 }
 
 fn compute_project_digest(pin ToolchainPin, files []SourceFile) Digest {
@@ -2681,13 +3126,23 @@ fn parse_project_impl(pin ToolchainPin, files []SourceInput, limits SourceLimits
 	for file_idx, src_idx in sorted_indices {
 		f := files[src_idx]
 		toks, line_count := lex_source(f.content, limits.max_tokens, mut cnt)!
-		decl_start := out_decls.len
-		file_mod, imports := parse_file_into(file_idx, f.content, toks, limits, mut cnt, mut
-			out_decls, mut out_unsafe, mut out_edges, mut out_facts, mut recv_vars) or {
+		ends := balanced_ends(toks) or {
 			unsafe { toks.free() }
 			return err
 		}
-		unsafe { toks.free() }
+		decl_start := out_decls.len
+		file_mod, imports := parse_file_into(file_idx, f.content, toks, ends, limits, mut cnt, mut
+			out_decls, mut out_unsafe, mut out_edges, mut out_facts, mut recv_vars) or {
+			unsafe {
+				ends.free()
+				toks.free()
+			}
+			return err
+		}
+		unsafe {
+			ends.free()
+			toks.free()
+		}
 
 		raw_bytes := f.content.bytes()
 		c_digest := sha256_bytes(raw_bytes)
@@ -2705,17 +3160,20 @@ fn parse_project_impl(pin ToolchainPin, files []SourceInput, limits SourceLimits
 		}
 	}
 
-	resolve_call_edges(out_files, out_decls, recv_vars, mut out_edges)
+	modules, ambiguous_modules := resolve_call_edges(out_files, out_decls, recv_vars, mut out_edges)
 	proj_digest := compute_project_digest(pin_cloned, out_files)
 	ok = true
 	return Project{
-		pin:          pin_cloned
-		digest:       proj_digest
-		files:        out_files
-		decls:        out_decls
-		unsafe_sites: out_unsafe
-		call_edges:   out_edges
-		body_facts:   out_facts
-		initialized:  true
+		pin:               pin_cloned
+		digest:            proj_digest
+		files:             out_files
+		decls:             out_decls
+		unsafe_sites:      out_unsafe
+		call_edges:        out_edges
+		body_facts:        out_facts
+		file_modules:      modules
+		ambiguous_modules: ambiguous_modules
+		fact_gaps:         cnt.fact_gaps
+		initialized:       true
 	}
 }

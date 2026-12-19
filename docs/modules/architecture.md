@@ -37,4 +37,6 @@ and audits confined `unsafe` / FFI sites.
 
 - `is_acyclic() == true` iff `cycle_count() == 0` iff `topological_order()` succeeds.
 - Every returned `CyclePath` consists solely of genuine edges present in the graph.
+- Unsafe confinement uses the same canonical module identities as `DependencyGraph`. Ambiguous qualified identities are rejected; unattributed sites count as unconfined. `UnsafeSite.id` indexes the audit inventory, and `enclosing_decl_id` independently identifies the owning declaration, including for synthetic C declaration sites.
+- In existing `allowed_modules` configurations, replace the short name `internal` with its qualified identity (for example `a.internal`) when the graph qualifies the module.
 - `UnsafeAuditReport.claims_complete_safety()` is always `false`: auditing lexical `unsafe` blocks and `fn C.` declarations never proves complete memory safety or FFI soundness.

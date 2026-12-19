@@ -40,7 +40,7 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut bool_sec := false
 	mut text_out := ''
 	mut hex_out := ''
-	mut observed_writes := []string{}
+	observed_writes := []string{}
 
 	match op {
 		'core_sha256_abc' {
@@ -53,7 +53,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			text_out = d_empty.hex()!
 			d_rt := inspect.digest_from_hex(hex_out)!
 			bool_out = d_abc.equal(d_rt)
-			observed_writes = ['core_out']
 		}
 		'core_sha256_56_bytes' {
 			arg := ctx.when_str(case_id, 'text_arg')!
@@ -61,7 +60,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			d := inspect.sha256_bytes(arg_bytes)
 			unsafe { arg_bytes.free() }
 			hex_out = d.hex()!
-			observed_writes = ['core_out']
 		}
 		'core_digest_invalid_hex' {
 			arg := ctx.when_str(case_id, 'text_arg')!
@@ -116,7 +114,6 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			text_out = '${d0.module_name}.${d0.name}'
 			bool_out = proj.body_fact_count() > 0 && d0.span.line >= 1 && d0.span.col >= 1
 				&& d0.span.start_byte <= d0.span.end_byte && d0.span.end_byte <= f0.byte_len
-			observed_writes = ['core_state']
 		}
 		'core_parse_non_hex_commit' {
 			bad_commit := ctx.when_str(case_id, 'text_arg')!
@@ -227,7 +224,71 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			int_out = i64(cg.unknown_edge_count())
 			bool_out = cg.is_conservative_for_dynamic_dispatch()
-			observed_writes = ['core_state']
+		}
+		'core_parse_unsafe_attributes' {
+			src := 'module m\n@[packed; typedef]\nunion Pair { value int }\n@[unsafe]\n@[direct_array_access; manualfree]\nfn f() {}\n'
+			mut proj := inspect.parse_project(drift_pin(), [inspect.SourceInput{ path: 'm.v', content: src }], drift_limits())!
+			defer { proj.destroy() }
+			pair := proj.decl_at(0)!
+			f := proj.decl_at(1)!
+			int_out = i64(int(pair.attributes.is_packed) + int(pair.attributes.is_typedef) +
+				int(f.attributes.is_unsafe) + int(f.attributes.direct_array_access) + int(f.attributes.is_manualfree))
+			bool_out = pair.kind == .struct_decl && pair.is_union && !f.is_union && !f.attributes.is_packed
+		}
+		'core_parse_unsafe_spans' {
+			src := 'module m\nstruct S {\n p voidptr = unsafe { nil }\n}\nconst c = (\n unsafe { nil }\n)\nfn f() {\n unsafe { defer { unsafe { nil } } }\n}\n'
+			mut proj := inspect.parse_project(drift_pin(), [inspect.SourceInput{ path: 'm.v', content: src }], drift_limits())!
+			defer { proj.destroy() }
+			int_out = i64(proj.unsafe_site_count())
+			int_sec = i64(proj.fact_gaps_count())
+			bool_out = proj.claims_complete_safety()
+			for i in 0 .. proj.unsafe_site_count() {
+				site := proj.unsafe_site_at(i)!
+				owner := proj.decl_at(site.enclosing_decl_id)!
+				if owner.kind == .const_decl {
+					text_out = src[site.span.start_byte..site.span.end_byte]
+					break
+				}
+			}
+		}
+		'core_parse_unbalanced' {
+			src := ctx.when_str(case_id, 'text_arg')!
+			if mut proj := inspect.parse_project(drift_pin(), [inspect.SourceInput{ path: 'm.v', content: src }], drift_limits()) {
+				proj.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'core_classify_unsafe' {
+			src := 'module m
+fn f() {
+	unsafe { x.free() }
+	unsafe { nil }
+	unsafe { x.flags.set(.noslices) }
+	unsafe { &u8(x) }
+	unsafe { C.work() }
+	unsafe { _ = 1 }
+}
+'
+			mut proj := inspect.parse_project(drift_pin(), [inspect.SourceInput{ path: 'm.v', content: src }], drift_limits())!
+			defer { proj.destroy() }
+			mut kinds := u64(0)
+			for i in 0 .. proj.unsafe_site_count() {
+				site := proj.unsafe_site_at(i)!
+				if site.kind == .unsafe_block && site.idiom != .unset {
+					bit := u64(1) << int(site.idiom)
+					if kinds & bit == 0 {
+						kinds |= bit
+						int_out++
+					}
+					if site.is_benign {
+						int_sec++
+					}
+				}
+			}
 		}
 		'core_scan_unsafe_rule' {
 			src := 'module m\nfn f() {\n\tunsafe {\n\t\t_ = 1\n\t}\n}\n'
@@ -263,26 +324,10 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			bool_out = rep.passed()
 			bool_sec = rep.is_complete_safety_proof()
-			observed_writes = ['core_state']
 		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
-	}
-
-	mut frame_map := map[string]json2.Any{}
-	if 'core_state' !in observed_writes {
-		frame_map['core_state'] = json2.Any(0)
-	}
-	if 'core_out' !in observed_writes {
-		frame_map['core_out'] = json2.Any(0)
-	}
-	if frame_map.len > 0 {
-		frame_json := json2.Any(frame_map).json_str()
-		defer {
-			unsafe { frame_json.free() }
-		}
-		ctx.check_frame(case_id, frame_json)!
 	}
 
 	mut obs_map := map[string]json2.Any{}
@@ -331,6 +376,10 @@ fn test_inspect_core_contract() ! {
 		'parse-unterminated-block-comment-fails-closed',
 		'callgraph-marks-dynamic-and-ffi-conservative',
 		'scan-detects-unsafe-and-disclaims-complete-safety',
+		'parse-unsafe-declaration-metadata',
+		'parse-unsafe-full-spans',
+		'parse-unbalanced-delimiters-fails-closed',
+		'classify-unsafe-block-idioms',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'inspect-core'

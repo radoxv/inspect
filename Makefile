@@ -16,9 +16,9 @@ MODULE_DIRS := architecture api effects lifetimes generate builds profile artifa
 FMT_TARGETS := $(wildcard *.v) $(MODULE_DIRS) examples
 VMOD_ROOT := $(CURDIR)/.build/vmodules
 VMODULES_PATH := $(VMOD_ROOT):$(shell dirname '$(CURDIR)'):$(HOME)/.vmodules
-TSAN_TESTS := api/api_test.v generate/generate_test.v effects/effects_test.v effects/scc_worklist_test.v
+TSAN_TESTS := api/api_test.v generate/generate_test.v effects/effects_test.v effects/scc_worklist_test.v effects/exposure_test.v
 
-.PHONY: vmod-shim test fmt vet lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check check-ci package clean
+.PHONY: vmod-shim test fmt vet lsan tsan lint check-imports check-docs check-unsafe-ast ext-probe drift-check drift-gate bridge-provenance check check-ci package clean
 
 vmod-shim:
 	@mkdir -p '$(VMOD_ROOT)'
@@ -93,6 +93,9 @@ lint:
 check-imports:
 	python3 tools/check_imports.py
 
+check-unsafe-ast:
+	python3 tools/check_unsafe_ast.py --v '$(V)' .
+
 check-docs: vmod-shim
 	V='$(V)' VMODULES='$(VMODULES_PATH)' python3 tools/check_docs.py --check-snippets
 
@@ -116,7 +119,7 @@ drift-gate: bridge-provenance vmod-shim
 bridge-provenance:
 	sha256sum -c --quiet tools/drift/bridges/drift_v/PROVENANCE.sha256
 
-check: check-imports check-docs ext-probe fmt vet test lsan lint drift-check drift-gate bridge-provenance
+check: check-imports check-unsafe-ast check-docs ext-probe fmt vet test lsan lint drift-check drift-gate bridge-provenance
 
 check-ci: check tsan
 

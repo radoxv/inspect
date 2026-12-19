@@ -4,6 +4,8 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+## 0.5.0
+
 - **Unsafe audit:** capture declaration annotations, unions and complete unsafe
   block spans; classify idioms, use canonical module confinement, and project
   public unsafe/FFI/unknown effects with deterministic witnesses and a baseline ratchet.

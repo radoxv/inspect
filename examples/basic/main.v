@@ -21,7 +21,7 @@ import kernels.cpu
 import state
 
 fn run_tour() ! {
-	assert inspect.version == '0.4.0'
+	assert inspect.version == '0.5.0'
 
 	// 1. Core inspect: SHA-256 digest, ToolchainPin, parse_project, CallGraph, scan
 	pin := inspect.ToolchainPin{

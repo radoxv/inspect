@@ -1,23 +1,6 @@
-# DRIFT Governance — Owner Activation
+# Governance — `radoxv/inspect`
 
-Pinned upstream DRIFT revision lives in [`tools/drift/revision`](../tools/drift/revision)
-and CLI version in [`tools/drift/cli-version`](../tools/drift/cli-version). The
-vendored bridge in `tools/drift/bridges/drift_v/` is provenance-pinned by
-`PROVENANCE.sha256` (`make bridge-provenance`).
-
-1. **Owner review & approval:** inspect `.drift/config.toml`,
-   `.drift/profiles/inspect-api@1.toml`, and `.drift/contracts/inspect-*.toml`,
-   then seal approvals explicitly with `drift approve`. Agents never run
-   `drift approve` on the owner's behalf.
-2. **Local pilot vs release gate:** `bash tools/drift/run-drift.sh pilot` runs
-   the local gate with fresh retained evidence under `.drift-work/`;
-   `bash tools/drift/run-drift.sh release` invokes the explicit release phase.
-   Neither replaces an owner-controlled trusted runner.
-3. **Trusted runner perimeter:** protect `tools/drift/cli.sha256`,
-   `tools/drift/cli-version`, `tools/drift/revision`, `tools/v-commit`,
-   `tools/verify_drift.py`, `tools/test.py`, `.drift/config.toml`, and
-   `.github/workflows/`. Never run untrusted PR code under
-   `pull_request_target` with secrets.
-4. **Adversarial checks:** verify that deleting a bridge test, weakening an
-   assertion, modifying a contract without approval, or omitting evidence fails
-   the gate closed.
+- **Owner-controlled DRIFT approvals:** `.drift/config.toml` and all `.drift/contracts/*.toml` contracts require explicit repository-owner review and sealing via `drift approve`. Automation and agents never self-approve contracts or modify trust roots.
+- **Pinned toolchain & trust roots:** `.v-version`, `tools/v-commit`, `tools/drift/cli-version`, `tools/drift/revision`, `tools/drift/bridges/drift_v/PROVENANCE.sha256`, and workflow definitions under `.github/workflows/` are owner-governed pins and must only be updated with explicit owner consent.
+- **Repository hardening:** Branch protection, required status checks, signed tag rulesets, secret scanning, and push protection are managed via `tools/harden-github-repo.sh`.
+- **Security disclosures:** Report vulnerabilities privately according to [`.github/SECURITY.md`](../.github/SECURITY.md).

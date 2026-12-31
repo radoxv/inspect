@@ -456,6 +456,26 @@ fn test_encode_decode_crc32c_frame_and_corrupt_rejection() ! {
 	assert dec.cache_key().equal(art.cache_key())
 	assert dec.payload_view() == payload
 
+	mut aliased_wire := []u8{len: n + 1, init: u8(0xa5)}
+	defer {
+		unsafe { aliased_wire.free() }
+	}
+	aliased_data := &u8(aliased_wire.data)
+	for i in 0 .. payload.len {
+		aliased_wire[i] = payload[i]
+	}
+	for i in 0 .. art.art_name.len {
+		aliased_wire[payload.len + i] = art.art_name[i]
+	}
+	aliased_art := BuildArtifact{
+		...art
+		art_name: unsafe { tos(aliased_data + payload.len, art.art_name.len) }
+		payload:  unsafe { aliased_data.vbytes(payload.len) }
+	}
+	assert encode_entry_into(&aliased_art, mut aliased_wire)! == n
+	assert aliased_wire[..n] == wire[..n]
+	assert aliased_wire[n] == 0xa5
+
 	// Bit-flip corruption rejected with err_digest_mismatch
 	wire[n / 2] ^= u8(0x01)
 	if mut bad := decode_entry(wire[..n], 4096) {

@@ -4,6 +4,8 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+- Write build cache frames directly into caller buffers, reuse parser scratch, and update vlint, DRIFT, and shared CI pins.
+
 ## 0.5.0
 
 - **Unsafe audit:** capture declaration annotations, unions and complete unsafe

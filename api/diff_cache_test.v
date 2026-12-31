@@ -49,16 +49,21 @@ fn extract_into(mut out []ApiSurface, pin inspect.ToolchainPin, src string) ! {
 			path:    'demo.v'
 			content: src
 		},
-	]
-	defer {
-		unsafe { inputs.free() }
+	]!
+	input_view := array{
+		data:         unsafe { &inputs[0] }
+		len:          1
+		cap:          1
+		element_size: int(sizeof(inspect.SourceInput))
+		flags:        .nofree | .nogrow
 	}
 	mut proj := &inspect.Project{}
 	defer {
 		proj.destroy()
 		unsafe { free(proj) }
 	}
-	p := inspect.parse_project(pin, inputs, cache_src_limits())!
+	p := inspect.parse_project(pin, unsafe { *(&[]inspect.SourceInput(&input_view)) },
+		cache_src_limits())!
 	unsafe {
 		*proj = p
 	}

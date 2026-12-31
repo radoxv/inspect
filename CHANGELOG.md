@@ -4,6 +4,8 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+## 0.5.1
+
 - Split BOM analysis into private graph, attestation, policy, and smoke-coverage phases without changing report behavior.
 - Write build cache frames directly into caller buffers, reuse parser scratch, and update vlint, DRIFT, and shared CI pins.
 

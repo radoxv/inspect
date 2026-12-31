@@ -1196,11 +1196,7 @@ fn evaluate_one_scenario(libs []LibraryEntry, sc SmokeScenarioOwned, graph_valid
 	}
 }
 
-// analyze evaluates the BOM dependency graph, declarative transitive attestation chains,
-// policy exceptions, and clean-room smoke coverage, returning a complete BomReport.
-// Graph/policy/smoke gate failures populate diagnostics and set passed() == false;
-// call report.verify_gate() for a fail-closed ! gate check.
-pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix, opts AnalysisOptions, limits BomLimits) !BomReport {
+fn validate_analysis_input(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix, opts AnalysisOptions, limits BomLimits) !int {
 	if !manifest.initialized || !policy.initialized || !smoke.initialized {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized bom analysis input')
 	}
@@ -1234,21 +1230,12 @@ pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix
 	if words > 0 && n > max_u64_elems / words {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'transitive closure matrix byte size overflow')
 	}
+	return words
+}
 
-	mut budget := ReportBudget{
-		max: limits.max_json_bytes
-	}
-	budget.charge_str(opts.inputs.bom_source)!
-	budget.charge_str(opts.inputs.workflow_source)!
-	budget.charge_str(opts.inputs.policy_source)!
-	budget.charge_str(smoke.job_name)!
-
-	libs := manifest.libraries
-
-	// Build resolved adjacency list (indices into sorted libs) and detect missing dependencies.
-	mut adj := [][]int{len: n, init: []int{}}
+fn reserve_adjacency_rows(libs []LibraryEntry, mut adj [][]int) int {
 	mut missing_count := 0
-	for u in 0 .. n {
+	for u in 0 .. libs.len {
 		mut valid_deg := 0
 		for dep in libs[u].dependencies {
 			if find_lib_index(libs, dep) >= 0 {
@@ -1261,92 +1248,93 @@ pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix
 			adj[u] = []int{cap: valid_deg}
 		}
 	}
-	budget.charge_array(missing_count, u64(sizeof(MissingDepOwned))) or {
-		for mut row in adj {
-			unsafe { row.free() }
-		}
-		unsafe { (&array(&adj)).free() }
-		return err
+	return missing_count
+}
+
+fn free_analysis_adjacency(mut adj [][]int) {
+	for mut row in adj {
+		unsafe { row.free() }
 	}
-	budget.charge_array(smoke.scenarios.len, u64(sizeof(ScenarioCoverageOwned))) or {
-		for mut row in adj {
-			unsafe { row.free() }
-		}
-		unsafe { (&array(&adj)).free() }
-		return err
+	unsafe { (&array(&adj)).free() }
+}
+
+fn reserve_report_storage(missing_count int, scenario_count int) BomReport {
+	missing_deps := []MissingDepOwned{cap: missing_count}
+	shortest_cycle_nodes := []string{}
+	shortest_cycle_str := ''
+	declared_attested := []string{}
+	declared_unattested := []string{}
+	all_positive := []string{}
+	module_chains := []ModuleChainOwned{}
+	accepted_excs := []AcceptedExceptionOwned{}
+	unexpected_unatt := []UnexpectedUnattestedOwned{}
+	stale_excs := []StaleExceptionOwned{}
+	installed_union_mod := []string{}
+	missing_inst_mod := []string{}
+	installed_only_mod := []string{}
+	exercised_union_mod := []string{}
+	missing_ex_mod := []string{}
+	scenario_reports := []ScenarioCoverageOwned{cap: scenario_count}
+	diagnostics := []DiagnosticOwned{}
+	return BomReport{
+		missing_deps:         missing_deps
+		shortest_cycle_nodes: shortest_cycle_nodes
+		shortest_cycle_str:   shortest_cycle_str
+		declared_attested:    declared_attested
+		declared_unattested:  declared_unattested
+		all_positive:         all_positive
+		module_chains:        module_chains
+		accepted_excs:        accepted_excs
+		unexpected_unatt:     unexpected_unatt
+		stale_excs:           stale_excs
+		installed_union_mod:  installed_union_mod
+		missing_inst_mod:     missing_inst_mod
+		installed_only_mod:   installed_only_mod
+		exercised_union_mod:  exercised_union_mod
+		missing_ex_mod:       missing_ex_mod
+		scenario_reports:     scenario_reports
+		diagnostics:          diagnostics
 	}
+}
 
-	mut missing_deps := []MissingDepOwned{cap: missing_count}
-	mut shortest_cycle_nodes := []string{}
-	mut shortest_cycle_str := ''
-	mut declared_attested := []string{}
-	mut declared_unattested := []string{}
-	mut all_positive := []string{}
-	mut module_chains := []ModuleChainOwned{}
-	mut accepted_excs := []AcceptedExceptionOwned{}
-	mut unexpected_unatt := []UnexpectedUnattestedOwned{}
-	mut stale_excs := []StaleExceptionOwned{}
-	mut installed_union_mod := []string{}
-	mut missing_inst_mod := []string{}
-	mut installed_only_mod := []string{}
-	mut exercised_union_mod := []string{}
-	mut missing_ex_mod := []string{}
-	mut scenario_reports := []ScenarioCoverageOwned{cap: smoke.scenarios.len}
-	mut diagnostics := []DiagnosticOwned{}
-
-	mut closures := []u64{}
-	mut inst_union_bits := []u64{len: words, init: u64(0)}
-	mut ex_union_bits := []u64{len: words, init: u64(0)}
-
-	mut ok := false
-	defer {
-		for mut row in adj {
-			unsafe { row.free() }
-		}
-		unsafe {
-			(&array(&adj)).free()
-			closures.free()
-			inst_union_bits.free()
-			ex_union_bits.free()
-		}
-		if !ok {
-			for x in missing_deps {
-				free_str(x.module_name)
-				free_str(x.missing_dependency)
-				free_str(x.path_text)
-			}
-			unsafe { missing_deps.free() }
-			free_string_slice(mut shortest_cycle_nodes)
-			free_str(shortest_cycle_str)
-			free_string_slice(mut declared_attested)
-			free_string_slice(mut declared_unattested)
-			free_string_slice(mut all_positive)
-			free_module_chains(mut module_chains)
-			free_accepted_excs(mut accepted_excs)
-			free_unexpected_unatt(mut unexpected_unatt)
-			free_stale_excs(mut stale_excs)
-			free_string_slice(mut installed_union_mod)
-			free_string_slice(mut missing_inst_mod)
-			free_string_slice(mut installed_only_mod)
-			free_string_slice(mut exercised_union_mod)
-			free_string_slice(mut missing_ex_mod)
-			for mut x in scenario_reports {
-				free_str(x.name)
-				free_string_slice(mut x.root_modules)
-				free_string_slice(mut x.installed_modules)
-				free_string_slice(mut x.exercised_modules)
-				free_string_slice(mut x.installed_only_modules)
-			}
-			unsafe { scenario_reports.free() }
-			for x in diagnostics {
-				free_str(x.subject)
-				free_str(x.detail)
-			}
-			unsafe { diagnostics.free() }
-		}
+fn discard_partial_report(mut report BomReport) {
+	for x in report.missing_deps {
+		free_str(x.module_name)
+		free_str(x.missing_dependency)
+		free_str(x.path_text)
 	}
+	unsafe { report.missing_deps.free() }
+	free_string_slice(mut report.shortest_cycle_nodes)
+	free_str(report.shortest_cycle_str)
+	free_string_slice(mut report.declared_attested)
+	free_string_slice(mut report.declared_unattested)
+	free_string_slice(mut report.all_positive)
+	free_module_chains(mut report.module_chains)
+	free_accepted_excs(mut report.accepted_excs)
+	free_unexpected_unatt(mut report.unexpected_unatt)
+	free_stale_excs(mut report.stale_excs)
+	free_string_slice(mut report.installed_union_mod)
+	free_string_slice(mut report.missing_inst_mod)
+	free_string_slice(mut report.installed_only_mod)
+	free_string_slice(mut report.exercised_union_mod)
+	free_string_slice(mut report.missing_ex_mod)
+	for mut x in report.scenario_reports {
+		free_str(x.name)
+		free_string_slice(mut x.root_modules)
+		free_string_slice(mut x.installed_modules)
+		free_string_slice(mut x.exercised_modules)
+		free_string_slice(mut x.installed_only_modules)
+	}
+	unsafe { report.scenario_reports.free() }
+	for x in report.diagnostics {
+		free_str(x.subject)
+		free_str(x.detail)
+	}
+	unsafe { report.diagnostics.free() }
+}
 
-	for u in 0 .. n {
+fn populate_adjacency(libs []LibraryEntry, max_diags int, mut adj [][]int, mut report BomReport, mut budget ReportBudget) ! {
+	for u in 0 .. libs.len {
 		for dep in libs[u].dependencies {
 			v := find_lib_index(libs, dep)
 			if v >= 0 {
@@ -1359,29 +1347,26 @@ pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix
 				budget.charge_str(libs[u].module_name)!
 				budget.charge_str(dep)!
 				budget.charge_str_len(pt_len)!
-				reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget,
+				reserve_diag_budget(mut report.diagnostics, max_diags, mut budget,
 					libs[u].module_name.len, dlen)!
 				pt := join_pair_arrow(libs[u].module_name, dep)!
 				diag_detail := format_missing_dep_diag(pt) or {
 					free_str(pt)
 					return err
 				}
-				missing_deps << MissingDepOwned{
+				report.missing_deps << MissingDepOwned{
 					module_name:        clone_str(libs[u].module_name)
 					missing_dependency: clone_str(dep)
 					path_text:          pt
 				}
-				push_reserved_diag(mut diagnostics, .missing_dependency, clone_str(libs[u].module_name),
+				push_reserved_diag(mut report.diagnostics, .missing_dependency, clone_str(libs[u].module_name),
 					diag_detail)
 			}
 		}
 	}
+}
 
-	// 1. Iterative shortest directed cycle detection.
-	cyc_idx := find_shortest_cycle_indices(n, adj)
-	defer {
-		unsafe { cyc_idx.free() }
-	}
+fn record_dependency_cycle(libs []LibraryEntry, cyc_idx []int, max_diags int, mut report BomReport, mut budget ReportBudget) ! {
 	if cyc_idx.len > 0 {
 		budget.charge_array(cyc_idx.len, u64(sizeof(string)))!
 		mut cyc_str_len := 0
@@ -1395,235 +1380,231 @@ pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix
 		budget.charge_str_len(cyc_str_len)!
 		cyc_dlen := checked_add_len('Dependency cycle detected (minimal path): '.len,
 			cyc_str_len)!
-		reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget, libs[cyc_idx[0]].module_name.len,
+		reserve_diag_budget(mut report.diagnostics, max_diags, mut budget, libs[cyc_idx[0]].module_name.len,
 			cyc_dlen)!
-		shortest_cycle_nodes = []string{cap: cyc_idx.len}
+		report.shortest_cycle_nodes = []string{cap: cyc_idx.len}
 		for cid in cyc_idx {
-			shortest_cycle_nodes << clone_str(libs[cid].module_name)
+			report.shortest_cycle_nodes << clone_str(libs[cid].module_name)
 		}
-		shortest_cycle_str = join_strings_with_sep(shortest_cycle_nodes, ' -> ')!
-		cyc_detail := format_cycle_diag(shortest_cycle_str)!
-		push_reserved_diag(mut diagnostics, .dependency_cycle, clone_str(shortest_cycle_nodes[0]),
+		report.shortest_cycle_str = join_strings_with_sep(report.shortest_cycle_nodes, ' -> ')!
+		cyc_detail := format_cycle_diag(report.shortest_cycle_str)!
+		push_reserved_diag(mut report.diagnostics, .dependency_cycle, clone_str(report.shortest_cycle_nodes[0]),
 			cyc_detail)
 	}
+}
 
-	complete := missing_deps.len == 0
-	acyclic := cyc_idx.len == 0
-	graph_valid := complete && acyclic
-
-	mut max_depth := 0
-	mut transitive_pairs := 0
-	if graph_valid {
-		closures, max_depth, transitive_pairs = compute_closures_iterative(n, adj, words)!
-	}
-
-	// 2. Declarative attestation metadata & transitive chains.
+fn collect_declared_attestations(libs []LibraryEntry, mut report BomReport, mut budget ReportBudget) ! {
 	mut att_cnt := 0
 	for l in libs {
 		if l.slsa_attested {
 			att_cnt++
 		}
 	}
-	unatt_cnt := n - att_cnt
+	unatt_cnt := libs.len - att_cnt
 	budget.charge_array(att_cnt, u64(sizeof(string)))!
 	budget.charge_array(unatt_cnt, u64(sizeof(string)))!
 	for l in libs {
 		budget.charge_str(l.module_name)!
 	}
-	declared_attested = []string{cap: att_cnt}
-	declared_unattested = []string{cap: unatt_cnt}
+	report.declared_attested = []string{cap: att_cnt}
+	report.declared_unattested = []string{cap: unatt_cnt}
 	for l in libs {
 		if l.slsa_attested {
-			declared_attested << clone_str(l.module_name)
+			report.declared_attested << clone_str(l.module_name)
 		} else {
-			declared_unattested << clone_str(l.module_name)
+			report.declared_unattested << clone_str(l.module_name)
 		}
 	}
+}
 
-	mut chains_unattested_cnt := 0
-	if graph_valid {
-		budget.charge_array(n, u64(sizeof(ModuleChainOwned)))!
-		module_chains = []ModuleChainOwned{cap: n}
-		mut bfs_dist := []int{len: n, init: -1}
-		mut bfs_parent := []int{len: n, init: -1}
-		mut bfs_queue := []int{len: n, init: 0}
-		defer {
-			unsafe {
-				bfs_dist.free()
-				bfs_parent.free()
-				bfs_queue.free()
-			}
+fn collect_attestation_chains(libs []LibraryEntry, adj [][]int, closures []u64, words int, mut report BomReport, mut budget ReportBudget) ! {
+	n := libs.len
+	budget.charge_array(n, u64(sizeof(ModuleChainOwned)))!
+	report.module_chains = []ModuleChainOwned{cap: n}
+	mut bfs_dist := []int{len: n, init: -1}
+	mut bfs_parent := []int{len: n, init: -1}
+	mut bfs_queue := []int{len: n, init: 0}
+	defer {
+		unsafe {
+			bfs_dist.free()
+			bfs_parent.free()
+			bfs_queue.free()
 		}
-		mut pos_cnt := 0
-		for m in 0 .. n {
-			chain := build_module_chain_for_node(libs, m, adj, closures, words, mut bfs_dist,
-				mut bfs_parent, mut bfs_queue, mut budget)!
-			if chain.all_flags {
-				pos_cnt++
-			}
-			module_chains << chain
-		}
-		budget.charge_array(pos_cnt, u64(sizeof(string)))!
-		for ch in module_chains {
-			if ch.all_flags {
-				budget.charge_str(ch.module_name)!
-			}
-		}
-		all_positive = []string{cap: pos_cnt}
-		for ch in module_chains {
-			if ch.all_flags {
-				all_positive << clone_str(ch.module_name)
-			}
-		}
-		chains_unattested_cnt = n - pos_cnt
 	}
-
-	// Policy historical exception checks.
-	if policy.policy_loaded {
-		mut acc_cap := 0
-		mut unexp_cap := 0
-		for i in 0 .. n {
-			if !libs[i].slsa_attested {
-				eidx := find_exc_index(policy.exceptions, libs[i].module_name)
-				if eidx >= 0 && policy.exceptions[eidx].tag == libs[i].tag
-					&& policy.exceptions[eidx].provenance == libs[i].provenance {
-					acc_cap++
-				} else {
-					unexp_cap++
-				}
-			}
+	mut pos_cnt := 0
+	for m in 0 .. n {
+		chain := build_module_chain_for_node(libs, m, adj, closures, words, mut bfs_dist,
+			mut bfs_parent, mut bfs_queue, mut budget)!
+		if chain.all_flags {
+			pos_cnt++
 		}
-		budget.charge_array(acc_cap, u64(sizeof(AcceptedExceptionOwned)))!
-		budget.charge_array(unexp_cap, u64(sizeof(UnexpectedUnattestedOwned)))!
-		accepted_excs = []AcceptedExceptionOwned{cap: acc_cap}
-		unexpected_unatt = []UnexpectedUnattestedOwned{cap: unexp_cap}
+		report.module_chains << chain
+	}
+	budget.charge_array(pos_cnt, u64(sizeof(string)))!
+	for ch in report.module_chains {
+		if ch.all_flags {
+			budget.charge_str(ch.module_name)!
+		}
+	}
+	report.all_positive = []string{cap: pos_cnt}
+	for ch in report.module_chains {
+		if ch.all_flags {
+			report.all_positive << clone_str(ch.module_name)
+		}
+	}
+	report.chains_unattested = n - pos_cnt
+}
 
-		for i in 0 .. n {
-			if libs[i].slsa_attested {
-				continue
-			}
-			entry := libs[i]
-			eidx := find_exc_index(policy.exceptions, entry.module_name)
-			if eidx >= 0 && policy.exceptions[eidx].tag == entry.tag
-				&& policy.exceptions[eidx].provenance == entry.provenance {
-				budget.charge_str(entry.module_name)!
-				budget.charge_str(entry.tag)!
-				budget.charge_str(entry.provenance)!
-				budget.charge_str(policy.exceptions[eidx].reason)!
-				accepted_excs << AcceptedExceptionOwned{
-					module_name: clone_str(entry.module_name)
-					tag:         clone_str(entry.tag)
-					provenance:  clone_str(entry.provenance)
-					reason:      clone_str(policy.exceptions[eidx].reason)
-				}
+fn collect_historical_exceptions(libs []LibraryEntry, policy &CoveragePolicy, max_diags int, mut report BomReport, mut budget ReportBudget) ! {
+	mut acc_cap := 0
+	mut unexp_cap := 0
+	for i in 0 .. libs.len {
+		if !libs[i].slsa_attested {
+			eidx := find_exc_index(policy.exceptions, libs[i].module_name)
+			if eidx >= 0 && policy.exceptions[eidx].tag == libs[i].tag
+				&& policy.exceptions[eidx].provenance == libs[i].provenance {
+				acc_cap++
 			} else {
-				exc_val := if eidx >= 0 {
-					policy.exceptions[eidx]
-				} else {
-					HistoricalExceptionOwned{}
-				}
-				det_len := unexpected_detail_len(eidx >= 0, exc_val, entry)!
-				diag_len := unexpected_diag_len(entry, det_len)!
-				budget.charge_str(entry.module_name)!
-				budget.charge_str(entry.tag)!
-				budget.charge_str(entry.provenance)!
-				budget.charge_str_len(det_len)!
-				reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget,
-					entry.module_name.len, diag_len)!
-				detail := build_unexpected_detail(eidx >= 0, exc_val, entry)!
-				diag_detail := format_unexpected_diag(entry, detail) or {
-					free_str(detail)
-					return err
-				}
-				unexpected_unatt << UnexpectedUnattestedOwned{
-					module_name: clone_str(entry.module_name)
-					tag:         clone_str(entry.tag)
-					provenance:  clone_str(entry.provenance)
-					detail:      detail
-				}
-				push_reserved_diag(mut diagnostics, .unexpected_unattested, clone_str(entry.module_name),
-					diag_detail)
-			}
-		}
-
-		mut stale_cap := 0
-		for exc in policy.exceptions {
-			lidx := find_lib_index(libs, exc.module_name)
-			if lidx < 0 || libs[lidx].slsa_attested {
-				stale_cap++
-			}
-		}
-		budget.charge_array(stale_cap, u64(sizeof(StaleExceptionOwned)))!
-		stale_excs = []StaleExceptionOwned{cap: stale_cap}
-		for exc in policy.exceptions {
-			lidx := find_lib_index(libs, exc.module_name)
-			if lidx < 0 {
-				qlen := py_repr_len(exc.module_name)!
-				dlen := checked_add_len(checked_add_len('Policy historical_attestation_exceptions references module '.len,
-					qlen)!, ' not present in BOM'.len)!
-				budget.charge_str(exc.module_name)!
-				budget.charge_str(exc.tag)!
-				budget.charge_str(exc.provenance)!
-				reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget,
-					exc.module_name.len, dlen)!
-				stale_excs << StaleExceptionOwned{
-					module_name: clone_str(exc.module_name)
-					tag:         clone_str(exc.tag)
-					provenance:  clone_str(exc.provenance)
-					status:      .removed_from_bom
-					current_tag: ''
-				}
-				diag_detail := format_removed_exc_diag(exc.module_name)!
-				push_reserved_diag(mut diagnostics, .stale_policy_exception, clone_str(exc.module_name),
-					diag_detail)
-			} else if libs[lidx].slsa_attested {
-				budget.charge_str(exc.module_name)!
-				budget.charge_str(exc.tag)!
-				budget.charge_str(exc.provenance)!
-				budget.charge_str(libs[lidx].tag)!
-				if opts.attestation_mode == .strict {
-					qlen := py_repr_len(exc.module_name)!
-					mut dlen := checked_add_len('Strict attestation gate: stale policy exception for '.len,
-						qlen)!
-					dlen = checked_add_len(dlen, ' (now attested at '.len)!
-					dlen = checked_add_len(dlen, libs[lidx].tag.len)!
-					dlen = checked_add_len(dlen, 1)! // ')'
-					reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget,
-						exc.module_name.len, dlen)!
-				}
-				stale_excs << StaleExceptionOwned{
-					module_name: clone_str(exc.module_name)
-					tag:         clone_str(exc.tag)
-					provenance:  clone_str(exc.provenance)
-					status:      .now_attested
-					current_tag: clone_str(libs[lidx].tag)
-				}
-				if opts.attestation_mode == .strict {
-					diag_detail := format_strict_stale_diag(exc.module_name, libs[lidx].tag)!
-					push_reserved_diag(mut diagnostics, .stale_policy_exception, clone_str(exc.module_name),
-						diag_detail)
-				}
+				unexp_cap++
 			}
 		}
 	}
+	budget.charge_array(acc_cap, u64(sizeof(AcceptedExceptionOwned)))!
+	budget.charge_array(unexp_cap, u64(sizeof(UnexpectedUnattestedOwned)))!
+	report.accepted_excs = []AcceptedExceptionOwned{cap: acc_cap}
+	report.unexpected_unatt = []UnexpectedUnattestedOwned{cap: unexp_cap}
 
-	if opts.attestation_mode == .strict && declared_unattested.len > 0 {
-		jlen := joined_str_len(declared_unattested, 2)!
-		mut dlen := checked_add_len('Strict attestation gate failed: '.len, int_dec_len(declared_unattested.len))!
+	for i in 0 .. libs.len {
+		if libs[i].slsa_attested {
+			continue
+		}
+		entry := libs[i]
+		eidx := find_exc_index(policy.exceptions, entry.module_name)
+		if eidx >= 0 && policy.exceptions[eidx].tag == entry.tag
+			&& policy.exceptions[eidx].provenance == entry.provenance {
+			budget.charge_str(entry.module_name)!
+			budget.charge_str(entry.tag)!
+			budget.charge_str(entry.provenance)!
+			budget.charge_str(policy.exceptions[eidx].reason)!
+			report.accepted_excs << AcceptedExceptionOwned{
+				module_name: clone_str(entry.module_name)
+				tag:         clone_str(entry.tag)
+				provenance:  clone_str(entry.provenance)
+				reason:      clone_str(policy.exceptions[eidx].reason)
+			}
+		} else {
+			exc_val := if eidx >= 0 {
+				policy.exceptions[eidx]
+			} else {
+				HistoricalExceptionOwned{}
+			}
+			det_len := unexpected_detail_len(eidx >= 0, exc_val, entry)!
+			diag_len := unexpected_diag_len(entry, det_len)!
+			budget.charge_str(entry.module_name)!
+			budget.charge_str(entry.tag)!
+			budget.charge_str(entry.provenance)!
+			budget.charge_str_len(det_len)!
+			reserve_diag_budget(mut report.diagnostics, max_diags, mut budget,
+				entry.module_name.len, diag_len)!
+			detail := build_unexpected_detail(eidx >= 0, exc_val, entry)!
+			diag_detail := format_unexpected_diag(entry, detail) or {
+				free_str(detail)
+				return err
+			}
+			report.unexpected_unatt << UnexpectedUnattestedOwned{
+				module_name: clone_str(entry.module_name)
+				tag:         clone_str(entry.tag)
+				provenance:  clone_str(entry.provenance)
+				detail:      detail
+			}
+			push_reserved_diag(mut report.diagnostics, .unexpected_unattested, clone_str(entry.module_name),
+				diag_detail)
+		}
+	}
+}
+
+fn collect_stale_exceptions(libs []LibraryEntry, policy &CoveragePolicy, mode AttestationMode, max_diags int, mut report BomReport, mut budget ReportBudget) ! {
+	mut stale_cap := 0
+	for exc in policy.exceptions {
+		lidx := find_lib_index(libs, exc.module_name)
+		if lidx < 0 || libs[lidx].slsa_attested {
+			stale_cap++
+		}
+	}
+	budget.charge_array(stale_cap, u64(sizeof(StaleExceptionOwned)))!
+	report.stale_excs = []StaleExceptionOwned{cap: stale_cap}
+	for exc in policy.exceptions {
+		lidx := find_lib_index(libs, exc.module_name)
+		if lidx < 0 {
+			qlen := py_repr_len(exc.module_name)!
+			dlen := checked_add_len(checked_add_len('Policy historical_attestation_exceptions references module '.len,
+				qlen)!, ' not present in BOM'.len)!
+			budget.charge_str(exc.module_name)!
+			budget.charge_str(exc.tag)!
+			budget.charge_str(exc.provenance)!
+			reserve_diag_budget(mut report.diagnostics, max_diags, mut budget,
+				exc.module_name.len, dlen)!
+			report.stale_excs << StaleExceptionOwned{
+				module_name: clone_str(exc.module_name)
+				tag:         clone_str(exc.tag)
+				provenance:  clone_str(exc.provenance)
+				status:      .removed_from_bom
+				current_tag: ''
+			}
+			diag_detail := format_removed_exc_diag(exc.module_name)!
+			push_reserved_diag(mut report.diagnostics, .stale_policy_exception, clone_str(exc.module_name),
+				diag_detail)
+		} else if libs[lidx].slsa_attested {
+			budget.charge_str(exc.module_name)!
+			budget.charge_str(exc.tag)!
+			budget.charge_str(exc.provenance)!
+			budget.charge_str(libs[lidx].tag)!
+			if mode == .strict {
+				qlen := py_repr_len(exc.module_name)!
+				mut dlen := checked_add_len('Strict attestation gate: stale policy exception for '.len,
+					qlen)!
+				dlen = checked_add_len(dlen, ' (now attested at '.len)!
+				dlen = checked_add_len(dlen, libs[lidx].tag.len)!
+				dlen = checked_add_len(dlen, 1)! // ')'
+				reserve_diag_budget(mut report.diagnostics, max_diags, mut budget,
+					exc.module_name.len, dlen)!
+			}
+			report.stale_excs << StaleExceptionOwned{
+				module_name: clone_str(exc.module_name)
+				tag:         clone_str(exc.tag)
+				provenance:  clone_str(exc.provenance)
+				status:      .now_attested
+				current_tag: clone_str(libs[lidx].tag)
+			}
+			if mode == .strict {
+				diag_detail := format_strict_stale_diag(exc.module_name, libs[lidx].tag)!
+				push_reserved_diag(mut report.diagnostics, .stale_policy_exception, clone_str(exc.module_name),
+					diag_detail)
+			}
+		}
+	}
+}
+
+fn record_strict_attestation_diagnostic(mode AttestationMode, max_diags int, mut report BomReport, mut budget ReportBudget) ! {
+	if mode == .strict && report.declared_unattested.len > 0 {
+		jlen := joined_str_len(report.declared_unattested, 2)!
+		mut dlen := checked_add_len('Strict attestation gate failed: '.len, int_dec_len(report.declared_unattested.len))!
 		dlen = checked_add_len(dlen, ' BOM module(s) have slsa_attested=false: '.len)!
 		dlen = checked_add_len(dlen, jlen)!
-		reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget, 'attestations'.len,
+		reserve_diag_budget(mut report.diagnostics, max_diags, mut budget, 'attestations'.len,
 			dlen)!
-		strict_detail := format_strict_unatt_diag(declared_unattested)!
-		push_reserved_diag(mut diagnostics, .strict_attestation_failed, 'attestations'.clone(),
+		strict_detail := format_strict_unatt_diag(report.declared_unattested)!
+		push_reserved_diag(mut report.diagnostics, .strict_attestation_failed, 'attestations'.clone(),
 			strict_detail)
 	}
+}
 
-	// 3. Clean-room smoke coverage analysis.
+fn collect_smoke_coverage(libs []LibraryEntry, smoke &SmokeMatrix, policy &CoveragePolicy, opts AnalysisOptions, graph_valid bool, closures []u64, words int, max_diags int, mut inst_union_bits []u64, mut ex_union_bits []u64, mut report BomReport, mut budget ReportBudget) ! {
+	n := libs.len
 	for sc in smoke.scenarios {
 		sc_rep := evaluate_one_scenario(libs, sc, graph_valid, closures, words, mut inst_union_bits,
-			mut ex_union_bits, mut diagnostics, limits.max_diagnostics, mut budget)!
-		scenario_reports << sc_rep
+			mut ex_union_bits, mut report.diagnostics, max_diags, mut budget)!
+		report.scenario_reports << sc_rep
 	}
 
 	eff_req_installed := opts.installed_coverage_gate == .enforce_required
@@ -1633,89 +1614,144 @@ pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix
 
 	if graph_valid {
 		charge_bitset_module_names(libs, inst_union_bits, 0, words, mut budget)!
-		installed_union_mod = bitset_to_module_names(libs, inst_union_bits, 0, words)
+		report.installed_union_mod = bitset_to_module_names(libs, inst_union_bits, 0, words)
 		charge_bitset_complement_names(libs, inst_union_bits, mut budget)!
-		missing_inst_mod = bitset_complement_to_module_names(libs, inst_union_bits)
+		report.missing_inst_mod = bitset_complement_to_module_names(libs, inst_union_bits)
 		charge_bitset_diff_names(libs, inst_union_bits, ex_union_bits, words, mut budget)!
-		installed_only_mod = bitset_diff_to_module_names(libs, inst_union_bits, ex_union_bits,
+		report.installed_only_mod = bitset_diff_to_module_names(libs, inst_union_bits, ex_union_bits,
 			words)
-		if eff_req_installed && missing_inst_mod.len > 0 {
+		if eff_req_installed && report.missing_inst_mod.len > 0 {
 			dlen := coverage_incomplete_diag_len('Smoke installed coverage incomplete',
-				installed_union_mod.len, n, missing_inst_mod)!
-			reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget, 'smoke_installed'.len,
+				report.installed_union_mod.len, n, report.missing_inst_mod)!
+			reserve_diag_budget(mut report.diagnostics, max_diags, mut budget, 'smoke_installed'.len,
 				dlen)!
 			diag_detail := format_coverage_incomplete_diag('Smoke installed coverage incomplete',
-				installed_union_mod.len, n, missing_inst_mod)!
-			push_reserved_diag(mut diagnostics, .incomplete_installed_coverage, 'smoke_installed'.clone(),
+				report.installed_union_mod.len, n, report.missing_inst_mod)!
+			push_reserved_diag(mut report.diagnostics, .incomplete_installed_coverage, 'smoke_installed'.clone(),
 				diag_detail)
 		}
 	}
 
 	charge_bitset_module_names(libs, ex_union_bits, 0, words, mut budget)!
-	exercised_union_mod = bitset_to_module_names(libs, ex_union_bits, 0, words)
+	report.exercised_union_mod = bitset_to_module_names(libs, ex_union_bits, 0, words)
 	charge_bitset_complement_names(libs, ex_union_bits, mut budget)!
-	missing_ex_mod = bitset_complement_to_module_names(libs, ex_union_bits)
-	if eff_req_exercised && missing_ex_mod.len > 0 {
-		dlen := coverage_incomplete_diag_len('Smoke exercised coverage incomplete', exercised_union_mod.len,
-			n, missing_ex_mod)!
-		reserve_diag_budget(mut diagnostics, limits.max_diagnostics, mut budget, 'smoke_exercised'.len,
+	report.missing_ex_mod = bitset_complement_to_module_names(libs, ex_union_bits)
+	if eff_req_exercised && report.missing_ex_mod.len > 0 {
+		dlen := coverage_incomplete_diag_len('Smoke exercised coverage incomplete', report.exercised_union_mod.len,
+			n, report.missing_ex_mod)!
+		reserve_diag_budget(mut report.diagnostics, max_diags, mut budget, 'smoke_exercised'.len,
 			dlen)!
 		diag_detail := format_coverage_incomplete_diag('Smoke exercised coverage incomplete',
-			exercised_union_mod.len, n, missing_ex_mod)!
-		push_reserved_diag(mut diagnostics, .incomplete_exercised_coverage, 'smoke_exercised'.clone(),
+			report.exercised_union_mod.len, n, report.missing_ex_mod)!
+		push_reserved_diag(mut report.diagnostics, .incomplete_exercised_coverage, 'smoke_exercised'.clone(),
 			diag_detail)
 	}
+	report.smoke_summary_val = SmokeSummary{
+		scenario_count:             report.scenario_reports.len
+		require_full_installed:     eff_req_installed
+		require_full_exercised:     eff_req_exercised
+		total_modules:              n
+		has_installed_union:        graph_valid
+		installed_union_count:      report.installed_union_mod.len
+		missing_installed_count:    report.missing_inst_mod.len
+		installed_only_union_count: report.installed_only_mod.len
+		exercised_union_count:      report.exercised_union_mod.len
+		missing_exercised_count:    report.missing_ex_mod.len
+	}
+}
+
+// analyze evaluates the BOM dependency graph, declarative transitive attestation chains,
+// policy exceptions, and clean-room smoke coverage, returning a complete BomReport.
+// Graph/policy/smoke gate failures populate diagnostics and set passed() == false;
+// call report.verify_gate() for a fail-closed ! gate check.
+pub fn analyze(manifest &BomManifest, policy &CoveragePolicy, smoke &SmokeMatrix, opts AnalysisOptions, limits BomLimits) !BomReport {
+	words := validate_analysis_input(manifest, policy, smoke, opts, limits)!
+
+	mut budget := ReportBudget{
+		max: limits.max_json_bytes
+	}
+	budget.charge_str(opts.inputs.bom_source)!
+	budget.charge_str(opts.inputs.workflow_source)!
+	budget.charge_str(opts.inputs.policy_source)!
+	budget.charge_str(smoke.job_name)!
+
+	libs := manifest.libraries
+	mut adj := [][]int{len: libs.len, init: []int{}}
+	missing_count := reserve_adjacency_rows(libs, mut adj)
+	budget.charge_array(missing_count, u64(sizeof(MissingDepOwned))) or {
+		free_analysis_adjacency(mut adj)
+		return err
+	}
+	budget.charge_array(smoke.scenarios.len, u64(sizeof(ScenarioCoverageOwned))) or {
+		free_analysis_adjacency(mut adj)
+		return err
+	}
+	mut report := reserve_report_storage(missing_count, smoke.scenarios.len)
+	mut closures := []u64{}
+	mut inst_union_bits := []u64{len: words, init: u64(0)}
+	mut ex_union_bits := []u64{len: words, init: u64(0)}
+
+	mut ok := false
+	defer {
+		free_analysis_adjacency(mut adj)
+		unsafe {
+			closures.free()
+			inst_union_bits.free()
+			ex_union_bits.free()
+		}
+		if !ok {
+			discard_partial_report(mut report)
+		}
+	}
+
+	populate_adjacency(libs, limits.max_diagnostics, mut adj, mut report, mut budget)!
+	n := libs.len
+	cyc_idx := find_shortest_cycle_indices(n, adj)
+	defer {
+		unsafe { cyc_idx.free() }
+	}
+	record_dependency_cycle(libs, cyc_idx, limits.max_diagnostics, mut report, mut budget)!
+
+	complete := report.missing_deps.len == 0
+	acyclic := cyc_idx.len == 0
+	graph_valid := complete && acyclic
+
+	mut max_depth := 0
+	mut transitive_pairs := 0
+	if graph_valid {
+		closures, max_depth, transitive_pairs = compute_closures_iterative(n, adj, words)!
+	}
+	collect_declared_attestations(libs, mut report, mut budget)!
+	if graph_valid {
+		collect_attestation_chains(libs, adj, closures, words, mut report, mut budget)!
+	}
+	if policy.policy_loaded {
+		collect_historical_exceptions(libs, policy, limits.max_diagnostics, mut report, mut budget)!
+		collect_stale_exceptions(libs, policy, opts.attestation_mode, limits.max_diagnostics, mut report, mut budget)!
+	}
+	record_strict_attestation_diagnostic(opts.attestation_mode, limits.max_diagnostics, mut report, mut budget)!
+	collect_smoke_coverage(libs, smoke, policy, opts, graph_valid, closures, words, limits.max_diagnostics,
+		mut inst_union_bits, mut ex_union_bits, mut report, mut budget)!
 
 	ok = true
-	return BomReport{
-		input_bom:            clone_str(opts.inputs.bom_source)
-		input_workflow:       clone_str(opts.inputs.workflow_source)
-		input_policy:         clone_str(opts.inputs.policy_source)
-		input_smoke_job:      clone_str(smoke.job_name)
-		graph:                GraphMetrics{
-			acyclic:                acyclic
-			complete:               complete
-			nodes_count:            n
-			direct_edges_count:     manifest.direct_edges
-			has_dag_metrics:        graph_valid
-			transitive_pairs_count: transitive_pairs
-			max_dag_depth:          max_depth
-		}
-		missing_deps:         missing_deps
-		shortest_cycle_nodes: shortest_cycle_nodes
-		shortest_cycle_str:   shortest_cycle_str
-		att_mode:             opts.attestation_mode
-		policy_loaded:        policy.policy_loaded
-		declared_attested:    declared_attested
-		declared_unattested:  declared_unattested
-		has_chain_metrics:    graph_valid
-		all_positive:         all_positive
-		chains_unattested:    chains_unattested_cnt
-		module_chains:        module_chains
-		accepted_excs:        accepted_excs
-		unexpected_unatt:     unexpected_unatt
-		stale_excs:           stale_excs
-		smoke_summary_val:    SmokeSummary{
-			scenario_count:             scenario_reports.len
-			require_full_installed:     eff_req_installed
-			require_full_exercised:     eff_req_exercised
-			total_modules:              n
-			has_installed_union:        graph_valid
-			installed_union_count:      installed_union_mod.len
-			missing_installed_count:    missing_inst_mod.len
-			installed_only_union_count: installed_only_mod.len
-			exercised_union_count:      exercised_union_mod.len
-			missing_exercised_count:    missing_ex_mod.len
-		}
-		installed_union_mod:  installed_union_mod
-		missing_inst_mod:     missing_inst_mod
-		installed_only_mod:   installed_only_mod
-		exercised_union_mod:  exercised_union_mod
-		missing_ex_mod:       missing_ex_mod
-		scenario_reports:     scenario_reports
-		diagnostics:          diagnostics
-		initialized:          true
+	report.input_bom = clone_str(opts.inputs.bom_source)
+	report.input_workflow = clone_str(opts.inputs.workflow_source)
+	report.input_policy = clone_str(opts.inputs.policy_source)
+	report.input_smoke_job = clone_str(smoke.job_name)
+	report.graph = GraphMetrics{
+		acyclic:                acyclic
+		complete:               complete
+		nodes_count:            n
+		direct_edges_count:     manifest.direct_edges
+		has_dag_metrics:        graph_valid
+		transitive_pairs_count: transitive_pairs
+		max_dag_depth:          max_depth
 	}
+	report.att_mode = opts.attestation_mode
+	report.policy_loaded = policy.policy_loaded
+	report.has_chain_metrics = graph_valid
+	report.initialized = true
+	return report
 }
 
 // is_valid reports whether r is initialized.

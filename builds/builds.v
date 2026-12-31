@@ -6,6 +6,7 @@ module builds
 import base.errors
 import codec
 import inspect
+import kernels.bits
 
 // Stable error codes for module inspect.builds (90600..90699).
 pub const err_invalid_config = 90601
@@ -770,54 +771,68 @@ pub fn encode_entry_into(art &BuildArtifact, mut dst []u8) !int {
 	if dst.len < total_len {
 		return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer too small for encoded entry')
 	}
-	mut inner := []u8{len: inner_len}
-	defer {
-		unsafe { inner.free() }
+	if entry_output_overlaps(art.art_name, dst, total_len)
+		|| entry_output_overlaps(art.art_path, dst, total_len) {
+		write_entry_with_aliased_metadata(art, mut dst, inner_len)
+	} else {
+		write_entry_frame(art, art.art_name, art.art_path, mut dst, inner_len)
 	}
-	mut pos := 0
-	inner[0] = u8(`R`)
-	inner[1] = u8(`B`)
-	inner[2] = u8(`L`)
-	inner[3] = u8(`D`)
-	inner[4] = u8(`0`)
-	inner[5] = u8(`0`)
-	inner[6] = u8(`0`)
-	inner[7] = u8(`1`)
-	pos = 8
+	return total_len
+}
+
+fn entry_output_overlaps(s string, dst []u8, written int) bool {
+	src := uint(s.str)
+	out := uint(dst.data)
+	return if src < out { out - src < uint(s.len) } else { src - out < uint(written) }
+}
+
+fn write_entry_with_aliased_metadata(art &BuildArtifact, mut dst []u8, inner_len int) {
+	mut metadata := [max_cache_metadata_bytes]u8{}
+	for i in 0 .. art.art_name.len {
+		metadata[i] = art.art_name[i]
+	}
+	for i in 0 .. art.art_path.len {
+		metadata[art.art_name.len + i] = art.art_path[i]
+	}
+	name := unsafe { tos(&metadata[0], art.art_name.len) }
+	path := unsafe { tos(&metadata[art.art_name.len], art.art_path.len) }
+	write_entry_frame(art, name, path, mut dst, inner_len)
+}
+
+fn write_entry_frame(art &BuildArtifact, name string, path string, mut dst []u8, inner_len int) {
+	header := codec.frame_header_bytes
+	trailer := header + inner_len
+	// Move the payload first: it can overlap the header, metadata or payload destination.
+	if art.payload.len > 0 {
+		unsafe { vmemmove(&dst[trailer - art.payload.len], art.payload.data, art.payload.len) }
+	}
+	for i, b in codec.frame_magic {
+		dst[i] = b
+	}
+	dst[4] = 1 // Codec frame version.
+	dst[5] = 1 // CRC32C flag.
+	dst[6] = 0
+	dst[7] = 0
+	write_u32_le(mut dst, 8, u32(inner_len))
+	magic := 'RBLD0001'
+	for i in 0 .. magic.len {
+		dst[header + i] = magic[i]
+	}
+	mut pos := header + magic.len
 	key_bytes := art.key.bytes()
 	for i in 0 .. 32 {
-		inner[pos + i] = key_bytes[i]
+		dst[pos + i] = key_bytes[i]
 	}
 	pos += 32
 	dig_bytes := art.art_digest.bytes()
 	for i in 0 .. 32 {
-		inner[pos + i] = dig_bytes[i]
+		dst[pos + i] = dig_bytes[i]
 	}
 	pos += 32
-	pos = write_len_str_into(mut inner, pos, art.art_name)
-	pos = write_len_str_into(mut inner, pos, art.art_path)
-	write_u32_le(mut inner, pos, u32(art.payload.len))
-	pos += 4
-	if art.payload.len > 0 {
-		unsafe {
-			vmemcpy(&inner[pos], art.payload.data, art.payload.len)
-		}
-	}
-	lim := codec.Limits{
-		max_frame_bytes:   u64(inner_len)
-		max_nesting_depth: 1
-		max_elements:      1
-		max_string_bytes:  u64(inner_len) + 1
-	}
-	written := codec.encode_frame_into(mut dst, inner, .crc32c, lim) or {
-		code := errors.code_of(err)
-		errors.destroy_error(err)
-		if code == codec.err_buffer_too_small {
-			return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer too small for encoded entry')
-		}
-		return errors.new_literal(err_invalid_config, .invalid_input, 'failed to encode entry frame')
-	}
-	return written
+	pos = write_len_str_into(mut dst, pos, name)
+	pos = write_len_str_into(mut dst, pos, path)
+	write_u32_le(mut dst, pos, u32(art.payload.len))
+	write_u32_le(mut dst, trailer, bits.crc32c(dst[..trailer]))
 }
 
 // decode_entry decodes and verifies a CRC32C-framed BuildArtifact payload fail-closed.

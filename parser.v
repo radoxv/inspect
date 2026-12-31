@@ -611,7 +611,11 @@ fn balanced_ends(toks []Tok) ![]int {
 	return ends
 }
 
-fn parse_params(content string, toks []Tok, lparen_idx int, rparen_idx int, decl_id int, file_idx int, max_facts int, mut body_facts []BodyFact) !([]ParamSpec, int) {
+fn parse_params(content string, toks []Tok, ends []int, lparen_idx int, decl_id int, file_idx int, max_facts int, mut body_facts []BodyFact) !([]ParamSpec, int) {
+	if lparen_idx >= toks.len || toks[lparen_idx].kind != .lparen {
+		return []ParamSpec{}, lparen_idx
+	}
+	rparen_idx := ends[lparen_idx]
 	end_inner := rparen_idx - 1
 	mut params := []ParamSpec{cap: 4}
 	unsafe { params.flags.set(.noslices) }
@@ -1655,15 +1659,11 @@ fn collect_other_unsafe_sites(file_idx int, content string, toks []Tok, ends []i
 	return gaps
 }
 
-fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits SourceLimits, mut cnt ParseCounters, mut decls []Decl, mut unsafe_sites []UnsafeSite, mut call_edges []CallEdge, mut body_facts []BodyFact, mut recv_vars []RecvVar) !(string, []ImportDecl) {
+fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits SourceLimits, mut cnt ParseCounters, mut decls []Decl, mut unsafe_sites []UnsafeSite, mut call_edges []CallEdge, mut body_facts []BodyFact, mut recv_vars []RecvVar, mut imports []ImportDecl, mut doc_indices []int) !string {
 	mut file_mod := clone_str('main')
-	mut imports := []ImportDecl{cap: 8}
-	unsafe { imports.flags.set(.noslices) }
-	mut doc_indices := []int{cap: 8}
-	unsafe { doc_indices.flags.set(.noslices) }
+	doc_indices.clear()
 	mut ok := false
 	defer {
-		unsafe { doc_indices.free() }
 		if !ok {
 			unsafe { file_mod.free() }
 			for imp in imports {
@@ -1672,7 +1672,6 @@ fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits 
 					imp.alias.free()
 				}
 			}
-			unsafe { imports.free() }
 		}
 	}
 
@@ -1800,7 +1799,8 @@ fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits 
 					is_c = true
 					fn_name = join_toks_owned(content, toks[j], '.', toks[j + 2])
 					j += 3
-				} else if j < toks.len && toks[j].kind in [.ident, .kw_lock, .kw_rlock] {
+				} else if j < toks.len
+					&& (toks[j].kind == .ident || toks[j].kind == .kw_lock || toks[j].kind == .kw_rlock) {
 					fn_name = substr_owned(content, toks[j].start, toks[j].end)
 					j++
 				} else {
@@ -1816,18 +1816,16 @@ fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits 
 					j = ends[j]
 				}
 
-				mut params := []ParamSpec{}
-				if j < toks.len && toks[j].kind == .lparen {
-					params, j = parse_params(content, toks, j, ends[j], decl_id, file_idx, limits.max_body_facts, mut
-						body_facts) or {
-						unsafe {
-							recv_type.free()
-							recv_var.free()
-							fn_name.free()
-						}
-						return err
+				params, after_params := parse_params(content, toks, ends, j, decl_id, file_idx,
+					limits.max_body_facts, mut body_facts) or {
+					unsafe {
+						recv_type.free()
+						recv_var.free()
+						fn_name.free()
 					}
+					return err
 				}
+				j = after_params
 
 				mut ret_result := false
 				mut ret_option := false
@@ -2169,7 +2167,7 @@ fn parse_file_into(file_idx int, content string, toks []Tok, ends []int, limits 
 	cnt.fact_gaps += collect_other_unsafe_sites(file_idx, content, toks, ends, decls, decl_start,
 		site_start, mut unsafe_sites)
 	ok = true
-	return file_mod, imports
+	return file_mod
 }
 
 fn strip_type_prefix(t string) string {
@@ -3049,6 +3047,7 @@ fn parse_project_impl(pin ToolchainPin, files []SourceInput, limits SourceLimits
 	mut out_edges := []CallEdge{cap: 16}
 	mut out_facts := []BodyFact{cap: 16}
 	mut recv_vars := []RecvVar{cap: 16}
+	mut doc_indices := []int{cap: 8}
 	unsafe {
 		out_files.flags.set(.noslices)
 		out_decls.flags.set(.noslices)
@@ -3056,10 +3055,14 @@ fn parse_project_impl(pin ToolchainPin, files []SourceInput, limits SourceLimits
 		out_edges.flags.set(.noslices)
 		out_facts.flags.set(.noslices)
 		recv_vars.flags.set(.noslices)
+		doc_indices.flags.set(.noslices)
 	}
 	mut ok := false
 	defer {
-		unsafe { sorted_indices.free() }
+		unsafe {
+			sorted_indices.free()
+			doc_indices.free()
+		}
 		for rv in recv_vars {
 			unsafe { rv.name.free() }
 		}
@@ -3131,9 +3134,12 @@ fn parse_project_impl(pin ToolchainPin, files []SourceInput, limits SourceLimits
 			return err
 		}
 		decl_start := out_decls.len
-		file_mod, imports := parse_file_into(file_idx, f.content, toks, ends, limits, mut cnt, mut
-			out_decls, mut out_unsafe, mut out_edges, mut out_facts, mut recv_vars) or {
+		mut imports := []ImportDecl{cap: 8}
+		unsafe { imports.flags.set(.noslices) }
+		file_mod := parse_file_into(file_idx, f.content, toks, ends, limits, mut cnt, mut out_decls, mut
+			out_unsafe, mut out_edges, mut out_facts, mut recv_vars, mut imports, mut doc_indices) or {
 			unsafe {
+				imports.free()
 				ends.free()
 				toks.free()
 			}

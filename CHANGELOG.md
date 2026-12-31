@@ -4,6 +4,8 @@ All notable changes to `radoxv/inspect` are documented in this file.
 
 ## [Unreleased]
 
+- Require 65% line coverage per executable library source file in Linux CI.
+
 ## 0.5.1
 
 - Split BOM analysis into private graph, attestation, policy, and smoke-coverage phases without changing report behavior.
